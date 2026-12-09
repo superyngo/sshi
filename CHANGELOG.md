@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### 2026-12-09
+- docs: the `AppDir` doc comment cites `wens-dev-principles` `cli.xdg-paths` (2.0.0 stable ID) and the migration step comment says `cli.xdg-paths` order, instead of the retired number `cli 2`.
 ### 2026-11-20
 - docs: align with the repo-docs rules — `Profile: dev` in `CONTEXT.md`; the 2026-10-21 TUI UX structure spec carries its `Status:` on line 2 (the §3 note moves to `spec/README.md`); the 2026-09-25 code audit (`Resolved (2026-09-26)`), the 2026-10-21 TUI mouse/UX assessment and `BACKLOG.md` (`Resolved (2026-10-21)`, Open is empty) are marked resolved, and `audit/README.md` lists both audits under Landed.
 - docs: repo-docs wave B — the TUI architecture invariants (no terminal printing while the TUI runs; `commands::*_core` never calls `output::printer`) move from `AGENTS.md` into `docs/reference/tui.md` §Invariants, which `AGENTS.md` now links (the two files no longer point at each other); 30 dead pre-migration paths (`docs/superpowers/…`, `docs/tui_reconstruct_plan.md`, `docs/ai-reports/…`, `docs/plans/…`) in frozen specs, plans and audits are rewritten to their current locations; the 2026-10-21 UX probe is copied from gitignored scratch to `docs/audit/2026-10-21-tui-mouse-ux-assessment/probe.py` (self-contained); `.gitignore` ignores only `docs/tmp/*-scratch/`. Backlog: keyboard-interactive auth moves from Watching to Open as B84 (the pinned `russh` 0.63 has the client API, so its trigger fired; `Status: In progress`), B40's real-Windows check moves from its Done row to Pending verification, and the Watching rows are re-read.

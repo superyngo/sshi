@@ -25,7 +25,7 @@ pub fn expand_tilde(p: &Path) -> PathBuf {
     p.to_path_buf()
 }
 
-/// Kind of per-user application directory (`wens-dev-principles` cli 2).
+/// Kind of per-user application directory (`wens-dev-principles` `cli.xdg-paths`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppDir {
     /// User-authored `config.toml`.
@@ -87,7 +87,7 @@ pub fn resolve_app_dir(kind: AppDir, home: &Path, xdg: Option<&std::ffi::OsStr>)
     base.join("sshi")
 }
 
-/// Step 3 of the cli 2 order: copy the `legacy` directory's files into
+/// Step 3 of the `cli.xdg-paths` order: copy the `legacy` directory's files into
 /// `target` once, then drop a per-kind marker so it never repeats. Files
 /// already in `target` are never overwritten and `legacy` is never modified.
 /// Each file is copied to a temporary name then renamed, so an interrupted
