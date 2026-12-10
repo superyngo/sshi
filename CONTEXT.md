@@ -4,6 +4,7 @@ Entry point for all documentation. Root-level files (`README.md`, `CHANGELOG.md`
 stay here; everything else lives under `docs/`. CI (`.github/workflows/ci.yml`) runs fmt, clippy
 and tests with `-D warnings` for the default and `--no-default-features` builds on Linux and macOS.
 
+Guide: repo-guides 4.0.0
 Profile: dev
 
 | Folder | Holds | Canonical? | Lifecycle |

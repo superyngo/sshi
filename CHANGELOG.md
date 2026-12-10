@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### 2026-12-10
+- docs: adopt repo-guides 4.0.0, replacing the frozen repo-docs: `Guide: repo-guides 4.0.0` above `Profile: dev` in `CONTEXT.md`; `AGENTS.md` rewritten as an index with the v6 dev pins (conduct.* and `dev.plan-before-code`, `dev.bugfix-report`); the TUI invariant rule and the merge gate stay as This-repo lines; the build / test / lint / format commands, the merge gate with its rollback note and the code style guidelines (error handling, imports, types and naming, testing, feature flags, comments) move to `docs/reference/development.md`, indexed in `docs/reference/README.md`; the pointer to `CONTEXT.md` and the changelog rule are dropped as covered by the entry line and `docs.changelog`; no `Overrides:` line, no new ADR; `CLAUDE.md` is the single line `@AGENTS.md`.
 ### 2026-12-09
 - docs: the `AppDir` doc comment cites `wens-dev-principles` `cli.xdg-paths` (2.0.0 stable ID) and the migration step comment says `cli.xdg-paths` order, instead of the retired number `cli 2`.
 ### 2026-11-20

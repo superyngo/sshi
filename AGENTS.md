@@ -1,94 +1,28 @@
-# AGENTS.md - Shared AI Agent Prompt for sshi
+<!-- repo-guides template instructions v6 @4.0.0 -->
+# AGENTS — sshi
 
-## Build, Test, and Quality Commands
+Start at [CONTEXT.md](CONTEXT.md). Guide: repo-guides 4.0.0, Profile: dev.
+Follow the conduct of that profile (`repo-guides` skill, references/profiles/dev.md).
+User-level instructions win a contradiction with this file, except for `conduct.no-destroy`,
+`conduct.no-secrets`, `conduct.backup-outside-git`, and `ops.remote-gate`: there the stricter applies.
 
-```bash
-# Build (single sshi binary; TUI enabled by default)
-cargo build                                       # with TUI (default)
-cargo build --no-default-features                 # headless
-cargo build --release                             # Release with TUI (default)
-cargo build --release --no-default-features       # Release headless
+## Pinned MUST rules
 
-# Check without building (faster)
-cargo check
-cargo check --no-default-features
+- `conduct.record-now` — write findings, decisions, follow-ups to their file in the same turn.
+- `conduct.align-done` — state facts, unknowns, what done looks like and how it is checked; confirm understanding before execution (pure questions exempt).
+- `conduct.approve-change` — every change waits for explicit approval, except kinds listed under `## Authorized without asking`; an approved plan covers only its listed steps.
+- `conduct.scratch-not-evidence` — committed docs never cite gitignored scratch.
+- `conduct.no-destroy` — no permanent deletion unless the owner names it; trash or archive.
+- `conduct.verify-real` — claim done only after checking the real result, not an exit code.
+- `conduct.no-secrets` — no secret written or printed; never guess one; ask the owner.
+- `conduct.backup-outside-git` — back up anything git does not track before changing it.
+- `conduct.task-commit` — each task ends with its changelog entry, docs, and one commit before the next.
+- `conduct.service-inbox` — if the repo has or reads a service inbox, triage it at session start, before other work.
+- `dev.plan-before-code` — before writing code, present the plan (files, approach, checks) and wait for approval.
+- `dev.bugfix-report` — a bug fix starts with a diagnosis report that ends the turn and waits for approval; no fix is exempt.
 
-# Run tests (both feature configurations must pass)
-cargo test
-cargo test --no-default-features
-cargo test test_name                              # Run single test
-cargo test -- --nocapture                         # Show print! output
+## This repo
 
-# Linting (run for both feature configs)
-cargo clippy --all-targets
-cargo clippy --all-targets --no-default-features
-
-# Formatting
-cargo fmt
-cargo fmt --check
-```
-
-## TUI contributor rules
-
-- Keep the architecture invariants in
-  [docs/reference/tui.md §Invariants](docs/reference/tui.md#invariants): no terminal printing
-  while the TUI runs, and `commands::*_core` never calls `output::printer`.
-- Every change merges into `main` only after `cargo test`,
-  `cargo test --no-default-features`, `cargo clippy --all-targets`,
-  `cargo clippy --all-targets --no-default-features`, and `cargo fmt --check`
-  all pass with no warnings (CI, `.github/workflows/ci.yml`, enforces this with
-  `RUSTFLAGS=-D warnings` on ubuntu and macos). To revert a regression, revert the merge commit on
-  `main` — the branch history is the rollback.
-
-## Code Style Guidelines
-
-### Error Handling
-- Use `anyhow::Result<T>` throughout command handlers and library modules
-- Propagate with `?` and add context: `.context("description")?`
-- Example: `fs::read_to_string(path).context("Failed to read config")?`
-
-### Imports
-- Group imports: std -> third-party crates -> local (`crate::`) modules, with a blank line
-  between groups (`cargo fmt` sorts within each contiguous block, so the blank lines keep the order)
-- Use `use crate::module::item` for local imports
-- Keep imports at file top, sorted alphabetically within groups
-- Example:
-  ```rust
-  use std::path::PathBuf;
-
-  use anyhow::{Context, Result};
-  use tokio::process::Command;
-
-  use crate::config::schema::HostEntry;
-  ```
-
-### Types and Naming
-- Use `snake_case` for functions, modules, variables
-- Use `PascalCase` for structs, enums, types
-- Use `SCREAMING_SNAKE_CASE` for constants
-- Prefer explicit types over `impl Trait` in public APIs
-- Use `&str` for borrowable data, `String` for owned data
-
-### Testing
-- Place tests in `#[cfg(test)]` modules at file bottom
-- Write helper functions for test data setup
-- Use in-memory SQLite for DB tests: `Connection::open_in_memory()`
-- Test public APIs, not implementation details
-- Use descriptive test function names; `test_` prefix is optional
-
-### Feature Flags
-- TUI features guarded with `#[cfg(feature = "tui")]`
-- Default feature set includes `tui` (ratatui, crossterm)
-- Test builds with `--no-default-features` for TUI-less configs
-
-### Comments and Documentation
-- Document public APIs with `///` doc comments
-- Keep comments concise and purpose-focused
-- Avoid obvious comments, add for "why" not "what"
-
-See [CONTEXT.md](CONTEXT.md) for architecture, config, transport, sync, state, and TUI reference documentation.
-
-## Changelog
-
-- Root `CHANGELOG.md` holds `[Unreleased]` plus the current major series only; older series
-  live verbatim in `docs/reference/changelog/`. Never archive the series the next tag belongs to.
+- Keep the architecture invariants in [docs/reference/tui.md §Invariants](docs/reference/tui.md#invariants): no terminal printing while the TUI runs, and `commands::*_core` never calls `output::printer`.
+- Every change merges into `main` only after the checks in [development.md §Merge gate](docs/reference/development.md#merge-gate) pass with no warnings; to revert a regression, revert the merge commit on `main`.
+- Build, test, lint and format commands and the code style conventions: [docs/reference/development.md](docs/reference/development.md).

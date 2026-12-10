@@ -407,4 +407,4 @@ On load, `validate_filter()` sanitizes persisted state against the active `AppCo
   (`default_printer_sink`); the TUI passes `EventSender` (`tui::async_bridge`), a channel sender,
   so both surfaces share one core.
 
-Contributor conduct (build, test, and merge gates) is in [AGENTS.md](../../AGENTS.md).
+Build, test, and merge gates are in [development.md](development.md).
