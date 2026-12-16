@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### 2026-12-16
 
 - docs: re-pin to repo-guides 5.1.1 (5.1.0 new SHOULDs docs.backlog-archive/docs.changelog-window/docs.summary-line; 5.1.1 a procedure wording fix): no new MUST, instructions stays v7; BACKLOG Done has ~84 rows (>10) and changelog days reach back to 2026-05 (>90 days): both SHOULDs due, not done; left for the owner
+- docs: correction — `docs.changelog-window` does not apply here: sshi cuts releases (`## [v1.7.0]` etc. below), so its changelog archiving is `docs.changelog` (whole series, on the next major release), not the 90-day window; `## [Unreleased]` reaching back to 2026-05 is not a defect
+- docs: `docs.backlog-archive` applied — BACKLOG Done kept its 10 most recent rows (ranked by each row's closing commit date); the other 74 moved verbatim, order kept, to [docs/plan/BACKLOG-done.md](docs/plan/BACKLOG-done.md); `docs/plan/README.md` now names it
 
 ### 2026-12-11
 

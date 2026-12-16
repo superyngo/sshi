@@ -5,6 +5,7 @@ frozen once shipped, dated by when it was written, never rewritten. Current beha
 [`../reference/`](../reference/README.md).
 
 The living backlog is [BACKLOG.md](BACKLOG.md) — undated, never frozen while work is open.
+Older Done rows archive to [BACKLOG-done.md](BACKLOG-done.md).
 
 ## In progress
 
