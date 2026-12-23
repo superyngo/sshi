@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-23
 
+- docs: record the root cause of B115 in `docs/plan/BACKLOG.md`
 - fix(tui): keep checks and syncs in View → List when no host matches (B120): they do not depend on the target filter
 - fix: refuse a folder as the --out path before any work (B119): an existing folder, or a path that ends in a slash, now stops the command before a host is contacted
 - chore(deps): upgrade rusqlite, russh and the lockfile, and audit in CI (B114): clears all 10 advisories `cargo audit` reported, the accepted `rsa` one included; about 170 packages change version. Building now needs Rust 1.89 or newer
