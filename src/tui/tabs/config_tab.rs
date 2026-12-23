@@ -960,7 +960,6 @@ impl ConfigTabState {
         match &field.kind {
             FieldKind::VecString
             | FieldKind::VecCheckPath
-            | FieldKind::TriBool
             | FieldKind::Bool
             | FieldKind::ShellEnum
             | FieldKind::Enum { .. } => return false,
@@ -1147,7 +1146,7 @@ impl ConfigTabState {
                 true
             }
             KeyCode::Char(' ') => {
-                // Space cycles any option field (Bool, TriBool, ShellEnum,
+                // Space cycles any option field (Bool, ShellEnum,
                 // Enum); Left/Right are left free for navigation.
                 let idx = form.field_vp.selected;
                 if idx < form.fields.len() && form.fields[idx].editable {
@@ -1411,7 +1410,6 @@ impl ConfigTabState {
                         paths: vec![],
                         recursive: false,
                         mode: None,
-                        propagate_deletes: None,
                         source: None,
                     }
                 };
@@ -1489,7 +1487,6 @@ impl ConfigTabState {
                 paths: vec![],
                 recursive: false,
                 mode: None,
-                propagate_deletes: None,
                 source: None,
             }),
         };
@@ -2748,25 +2745,6 @@ fn apply_add_input_to_picker(
     }
 }
 
-fn tribool_cycle_fwd(s: &str) -> &'static str {
-    match s {
-        "inherit" => "yes",
-        "yes" => "no",
-        _ => "inherit",
-    }
-}
-
-/// Backward cycle, retained for symmetry with the forward helpers; no key
-/// currently triggers it since Left/Right were freed for navigation.
-#[allow(dead_code)]
-fn tribool_cycle_back(s: &str) -> &'static str {
-    match s {
-        "no" => "yes",
-        "yes" => "inherit",
-        _ => "no",
-    }
-}
-
 fn enum_cycle(variants: &[&str], current: &str, forward: bool) -> String {
     if variants.is_empty() {
         return current.to_string();
@@ -2801,12 +2779,11 @@ fn shell_cycle_back(s: &str) -> String {
 /// that aren't cycleable options (text, vec, path, …).
 ///
 /// Single shared path behind both Space and Enter so every option kind (Bool,
-/// TriBool, ShellEnum, Enum) advances identically; Left/Right stay free for
+/// ShellEnum, Enum) advances identically; Left/Right stay free for
 /// navigation.
 fn cycle_option_value(kind: &FieldKind, current: &str) -> Option<String> {
     match kind {
         FieldKind::Bool => Some(if current == "true" { "false" } else { "true" }.to_string()),
-        FieldKind::TriBool => Some(tribool_cycle_fwd(current).to_string()),
         FieldKind::ShellEnum => Some(shell_cycle_fwd(current)),
         FieldKind::Enum { variants } => Some(enum_cycle(variants, current, true)),
         _ => None,
@@ -2959,10 +2936,6 @@ mod tests {
             Some("true")
         );
         assert_eq!(
-            cycle_option_value(&FieldKind::TriBool, "inherit").as_deref(),
-            Some("yes")
-        );
-        assert_eq!(
             cycle_option_value(&FieldKind::ShellEnum, "sh").as_deref(),
             Some("powershell")
         );
@@ -3053,7 +3026,6 @@ mod tests {
             paths: vec![],
             recursive: false,
             mode: None,
-            propagate_deletes: None,
             source: None,
         });
         let mut state = ConfigTabState::new(&config, None);
@@ -3197,7 +3169,6 @@ mod tests {
                 paths: vec![format!("p{i}")],
                 recursive: false,
                 mode: None,
-                propagate_deletes: None,
                 source: None,
             });
         }
@@ -3371,7 +3342,6 @@ mod tests {
             paths: vec!["a".to_string(), "b".to_string(), "c".to_string()],
             recursive: false,
             mode: None,
-            propagate_deletes: None,
             source: None,
         });
         let mut state = ConfigTabState::new(&config, None);
@@ -3433,7 +3403,6 @@ mod tests {
             paths: vec!["a".to_string(), "b".to_string()],
             recursive: false,
             mode: None,
-            propagate_deletes: None,
             source: None,
         });
         let mut state = ConfigTabState::new(&config, None);
@@ -3706,7 +3675,6 @@ mod tests {
             paths: vec!["x".to_string()],
             recursive: false,
             mode: None,
-            propagate_deletes: None,
             source: None,
         });
         let mut state = ConfigTabState::new(&config, None);
@@ -3793,7 +3761,6 @@ mod tests {
             paths: vec!["p".to_string()],
             recursive: false,
             mode: None,
-            propagate_deletes: None,
             source: None,
         });
         let mut state = ConfigTabState::new(&config, None);
@@ -3946,7 +3913,6 @@ mod tests {
             paths: vec!["a".to_string()],
             recursive: false,
             mode: None,
-            propagate_deletes: None,
             source: None,
         });
         let open_form = |state: &mut ConfigTabState, config: &AppConfig| {
@@ -4027,7 +3993,6 @@ mod tests {
                 paths: vec![],
                 recursive: false,
                 mode: None,
-                propagate_deletes: None,
                 source: None,
             },
         ));

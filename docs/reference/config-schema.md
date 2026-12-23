@@ -30,7 +30,6 @@ The `[settings]` table contains global application settings. All fields are opti
 | `default_timeout` | `integer` (`u64`) | `30` | Default timeout in seconds for SSH commands and operations. Each connection step (DNS, connect, every authentication round-trip, SFTP open) gets its own limit; time at a credential prompt is not counted. For SFTP transfers it is an idle limit per step (no progress for this long), not a cap on the whole transfer. |
 | `data_retention_days` | `integer` (`u64`) | `90` | Number of days to retain historical snapshot and operation log data in SQLite. |
 | `conflict_strategy` | `string` (`"newest"` \| `"skip"`) | `"newest"` | Default conflict resolution strategy during file sync when contents differ. `newest` copies from the host with the latest mtime; a tie on the latest mtime with different contents is skipped as a conflict. `skip` skips every file whose contents differ. |
-| `propagate_deletes` | `boolean` (`bool`) | `false` | When `true`, deleting a file on the source will propagate the deletion to target hosts during sync. |
 | `max_concurrency` | `integer` (`usize`) | `10` | Global maximum number of concurrent operations across all hosts. |
 | `max_per_host_concurrency` | `integer` (`usize`) | `4` | Maximum number of concurrent operations permitted against a single host. |
 | `skipped_hosts` | `array of strings` (`Vec<String>`) | `[]` | List of host aliases to skip during `sshi init` host-key scanning and shell probing. Persisted across re-initialization runs. |
@@ -44,7 +43,6 @@ The `[settings]` table contains global application settings. All fields are opti
 default_timeout = 30
 data_retention_days = 90
 conflict_strategy = "newest"
-propagate_deletes = false
 max_concurrency = 10
 max_per_host_concurrency = 4
 skipped_hosts = ["backup-server"]
@@ -158,7 +156,6 @@ Each `[[sync]]` entry defines a file synchronization task.
 | `paths` | `array of strings` | *(required)* | File or directory paths to synchronize across hosts. |
 | `recursive` | `boolean` (`bool`) | `false` | Whether to synchronize directories recursively. |
 | `mode` | `string` (`Option<String>`) | `None` | Optional file permissions mode string (e.g. `"0644"`). |
-| `propagate_deletes` | `boolean` (`Option<bool>`) | `None` | Override for the global `propagate_deletes` setting for this specific sync task. |
 | `source` | `string` (`Option<String>`) | `None` | Fixed source host alias. If specified, bypasses automatic source selection (e.g. newest mtime). |
 
 ### Example
@@ -170,7 +167,6 @@ id = "10203040"
 paths = ["/etc/nginx/nginx.conf", "/etc/nginx/conf.d"]
 recursive = true
 mode = "0644"
-propagate_deletes = true
 source = "web-prod-1"
 ```
 
@@ -186,6 +182,7 @@ Configuration file I/O is managed by `src/config/app.rs` using `toml_edit::Docum
    - `[settings]` scalars are mutated in place via `set_scalar`, preserving whitespace, formatting, and per-key inline comments (e.g. `max_concurrency = 10  # max 50`). An inline `settings = { … }` table is accepted and rewritten as a `[settings]` section.
    - Unknown top-level keys inside `[settings]` or the document root are retained across saves.
    - Array-of-tables (`[[host]]`, `[[check]]`, `[[sync]]`) are fully reconstructed from in-memory structs on write: top-level section comments survive, but individual per-entry inline comments inside table entries are replaced. Keys that are not schema fields are carried over from the matching existing entry (matched by non-empty `id`, else `name`); removed schema fields stay removed.
+   - `propagate_deletes` (`[settings]` and `[[sync]]`) was removed because sync never deleted files. A file that still has it loads; the next save drops it. While it is `true`, commands that load the config print a warning to stderr; the TUI prints it before opening, so it is visible after quitting.
 4. **Validation**: Before writing to disk, the generated TOML is round-trip validated with `toml::from_str::<AppConfig>` to ensure syntactic validity.
 5. **Atomic Write**: Saves write to a temporary file (`.sshi-config-*.tmp`) next to the config, `fsync` it, and atomically rename it (`tempfile::persist`) to prevent corrupted or partial writes. If the config path is a symlink, it is resolved first so the target file is replaced and the link is kept.
 

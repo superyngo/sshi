@@ -465,7 +465,6 @@ async fn run_recursive_entries_without_source_unions_expansions() {
         paths: vec!["~/tree".into()],
         recursive: true,
         mode: None,
-        propagate_deletes: None,
         source: None,
     };
     let scope = ["host-a".to_string(), "host-b".to_string()].into();
@@ -664,7 +663,6 @@ async fn run_recursive_entries_batch_exec_count_is_order_of_hosts() {
         paths: vec!["~/tree".into()],
         recursive: true,
         mode: None,
-        propagate_deletes: None,
         source: None,
     };
     let scope = ["host-a".to_string(), "host-b".to_string()].into();

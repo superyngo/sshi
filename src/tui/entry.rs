@@ -38,6 +38,10 @@ pub async fn run_or_fallback(verbose: bool, config_path: Option<&Path>) -> Resul
     }
 
     let _ = verbose; // tracing already initialised; verbose only affects level filter
+    if let Some(warning) = crate::config::app::removed_key_warning(config_path) {
+        // Before the alternate screen, so it shows again after quitting.
+        eprintln!("sshi: {warning}");
+    }
     let config = crate::config::app::load(config_path)?.unwrap_or_default();
     let conn = crate::state::db::open(config.settings.state_dir.as_deref())?;
     let db = crate::state::db::DbHandle::new(conn);

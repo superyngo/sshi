@@ -151,7 +151,7 @@ Unset optional values render as dim `(none)`. The breadcrumb row below the panes
 
 #### Editing & Value Mutation
 - **Inline Scalar Edit**: Press `e` or `Enter` on a scalar field (`String`, `OptionalString`, `U64`) to activate inline `InputField`. Press `Enter` to commit or `Esc` to cancel.
-- **Option / Enum Cycling**: Press `Space`, `e`, or `Enter` on an enum, boolean, or tri-bool field (`FieldKind::Enum`, `FieldKind::Bool`, `FieldKind::TriBool`, `FieldKind::ShellEnum`) to cycle variants in place.
+- **Option / Enum Cycling**: Press `Space`, `e`, or `Enter` on an enum or boolean field (`FieldKind::Enum`, `FieldKind::Bool`, `FieldKind::ShellEnum`) to cycle variants in place.
 - **Read-only rows**: a check entry's `path:N` rows (`[[check.path]]`) are shown read-only; edit them in `config.toml` (`E`). A setting that must be a number (`default_timeout`, `data_retention_days`, the concurrency limits) keeps its editor open with an error until the value parses (B45).
 - **Quick-Clear Optional**: Press `Delete` on an `OptionalString` field to instantly clear its value (required fields like `name` cannot be cleared).
 - **Direct Sub-Popups**:

@@ -42,8 +42,6 @@ pub enum FieldKind {
     /// Fixed multi-select for `Check.enabled`.
     CheckEnabled,
     ShellEnum,
-    /// `Option<bool>`: "inherit" | "yes" | "no".
-    TriBool,
 }
 
 #[derive(Debug, Clone)]
@@ -107,11 +105,6 @@ pub fn settings_fields(s: &Settings) -> Vec<FieldDescriptor> {
             FieldKind::Enum {
                 variants: vec!["newest", "skip"],
             },
-        ),
-        FieldDescriptor::scalar(
-            "propagate_deletes",
-            s.propagate_deletes.to_string(),
-            FieldKind::Bool,
         ),
         FieldDescriptor::scalar(
             "max_concurrency",
@@ -192,11 +185,6 @@ pub fn sync_fields(s: &SyncEntry) -> Vec<FieldDescriptor> {
             FieldKind::OptionalString,
         ),
         FieldDescriptor::scalar(
-            "propagate_deletes",
-            tribool_from_opt(s.propagate_deletes).to_string(),
-            FieldKind::TriBool,
-        ),
-        FieldDescriptor::scalar(
             "source",
             s.source.clone().unwrap_or_default(),
             FieldKind::OptionalString,
@@ -229,7 +217,6 @@ pub fn apply_settings(config: &mut AppConfig, key: &str, val: &str) -> Result<()
                 _ => ConflictStrategy::Newest,
             };
         }
-        "propagate_deletes" => s.propagate_deletes = val == "true",
         "max_concurrency" => {
             let trimmed = val.trim();
             let v = trimmed.parse::<usize>().map_err(|_| {
@@ -310,7 +297,6 @@ pub fn apply_sync(sync: &mut SyncEntry, key: &str, val: &str) {
                 Some(val.to_string())
             }
         }
-        "propagate_deletes" => sync.propagate_deletes = tribool_to_opt(val),
         "source" => {
             sync.source = if val.is_empty() {
                 None
@@ -353,22 +339,6 @@ pub fn parse_bracket_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn tribool_from_opt(v: Option<bool>) -> &'static str {
-    match v {
-        None => "inherit",
-        Some(true) => "yes",
-        Some(false) => "no",
-    }
-}
-
-pub fn tribool_to_opt(s: &str) -> Option<bool> {
-    match s {
-        "yes" => Some(true),
-        "no" => Some(false),
-        _ => None,
-    }
-}
-
 fn strip_suffix(s: &str, c: char) -> &str {
     s.strip_suffix(c).unwrap_or(s)
 }
@@ -404,7 +374,6 @@ mod tests {
             paths: vec![],
             recursive: false,
             mode: None,
-            propagate_deletes: None,
             source: None,
         }
     }

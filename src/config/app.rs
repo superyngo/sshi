@@ -49,6 +49,26 @@ pub fn load(custom_path: Option<&Path>) -> Result<Option<AppConfig>> {
     Ok(Some(config))
 }
 
+/// Setting removed because sync never acted on it (B92). Old files that still
+/// have it load; saving drops it.
+const REMOVED_KEY: &str = "propagate_deletes";
+
+/// Warning text when the config file still turns on [`REMOVED_KEY`]. The caller
+/// prints it to stderr; the TUI must do so before it takes over the terminal.
+pub fn removed_key_warning(custom_path: Option<&Path>) -> Option<&'static str> {
+    let raw = std::fs::read_to_string(resolve_path(custom_path).ok()?).ok()?;
+    let doc: toml::Table = toml::from_str(strip_bom(&raw)).ok()?;
+    let on = |t: &toml::Value| t.get(REMOVED_KEY).and_then(|v| v.as_bool()) == Some(true);
+    let in_settings = doc.get("settings").is_some_and(on);
+    let in_sync = doc
+        .get("sync")
+        .and_then(|s| s.as_array())
+        .is_some_and(|entries| entries.iter().any(on));
+    (in_settings || in_sync).then_some(
+        "config: `propagate_deletes` has no effect and was removed; sync does not delete files",
+    )
+}
+
 /// Non-fatal: warn about legacy `[[check]]`/`[[sync]]` entries with empty or
 /// duplicate names. Names are used as selection keys, so collisions/blanks are
 /// ambiguous, but we don't reject the file (back-compat).
@@ -204,11 +224,7 @@ fn apply_config_to_doc(doc: &mut DocumentMut, config: &AppConfig) -> Result<()> 
             super::schema::ConflictStrategy::Skip => "skip",
         },
     );
-    set_scalar(
-        settings,
-        "propagate_deletes",
-        config.settings.propagate_deletes,
-    );
+    settings.remove(REMOVED_KEY);
     set_scalar(
         settings,
         "max_concurrency",
@@ -269,7 +285,7 @@ fn apply_config_to_doc(doc: &mut DocumentMut, config: &AppConfig) -> Result<()> 
 }
 
 /// Schema-known keys per entry type; anything else found in the existing
-/// entry is carried over on save (B43).
+/// entry is carried over on save (B43). [`REMOVED_KEY`] is listed so it isn't.
 const HOST_KEYS: &[&str] = &["name", "ssh_host", "shell", "groups", "proxy_jump"];
 const CHECK_KEYS: &[&str] = &["name", "id", "enabled", "path"];
 const SYNC_KEYS: &[&str] = &[
@@ -278,7 +294,7 @@ const SYNC_KEYS: &[&str] = &[
     "paths",
     "recursive",
     "mode",
-    "propagate_deletes",
+    REMOVED_KEY,
     "source",
 ];
 
@@ -390,9 +406,6 @@ fn sync_to_table(s: &SyncEntry) -> Table {
     if let Some(m) = &s.mode {
         t.insert("mode", value(m.as_str()));
     }
-    if let Some(pd) = s.propagate_deletes {
-        t.insert("propagate_deletes", value(pd));
-    }
     if let Some(src) = &s.source {
         t.insert("source", value(src.as_str()));
     }
@@ -449,7 +462,6 @@ fn inject_config_comments(toml_str: &str) -> String {
 #   paths = [\"/etc/timezone\"]          # File paths to sync (multiple allowed)
 #   recursive = false                  # Recursive directory sync (default: false)
 #   mode = \"0644\"                      # File permissions (optional)
-#   propagate_deletes = false          # Sync deletions (optional, default: false)
 #   source = \"myhost\"                  # Fixed source host (optional, skips auto-selection)
 #
 # Example:
@@ -458,7 +470,6 @@ fn inject_config_comments(toml_str: &str) -> String {
 # paths = [\"/etc/nginx/nginx.conf\", \"/etc/nginx/conf.d\"]
 # recursive = true
 # mode = \"0644\"
-# propagate_deletes = true
 # source = \"web-prod-1\"
 ";
 
@@ -542,6 +553,29 @@ unknown_future_option = true
             after.contains("unknown_future_option = true"),
             "unknown key dropped:\n{after}"
         );
+    }
+
+    /// B92: a file with the removed `propagate_deletes` loads, warns only when it
+    /// is on, and loses the key (nothing else) on save.
+    #[test]
+    fn b92_removed_propagate_deletes_loads_warns_and_is_dropped() {
+        let global = "[settings]\ndefault_timeout = 9\npropagate_deletes = true\ncustom = 1\n";
+        let per_sync =
+            "[[sync]]\nname = \"s\"\npaths = [\"/a\"]\npropagate_deletes = true\nextra = 2\n";
+        for (original, kept) in [(global, "custom = 1"), (per_sync, "extra = 2")] {
+            let f = write_tmp(original);
+            assert!(removed_key_warning(Some(&*f)).is_some(), "{original}");
+            let cfg = load(Some(&*f)).unwrap().unwrap();
+            save(&cfg, Some(&*f)).unwrap();
+            let after = std::fs::read_to_string(&*f).unwrap();
+            assert!(!after.contains("propagate_deletes"), "{after}");
+            assert!(after.contains(kept), "{after}");
+            assert!(removed_key_warning(Some(&*f)).is_none());
+        }
+        let off =
+            write_tmp(&format!("{global}{per_sync}").replace("deletes = true", "deletes = false"));
+        assert!(load(Some(&*off)).unwrap().is_some());
+        assert!(removed_key_warning(Some(&*off)).is_none());
     }
 
     /// B43: inline `settings = {…}` must save (was a panic), and reload.
@@ -633,7 +667,6 @@ recursive = false
             label: "Logs".into(),
         }];
         cfg.sync[0].paths = vec!["/srv".into(), "/opt".into()];
-        cfg.sync[0].propagate_deletes = Some(true);
 
         save(&cfg, Some(&*f)).unwrap();
         let reloaded = load(Some(&*f)).unwrap().unwrap();
@@ -644,7 +677,6 @@ recursive = false
         assert_eq!(reloaded.check[0].path.len(), 1);
         assert_eq!(reloaded.check[0].path[0].label, "Logs");
         assert_eq!(reloaded.sync[0].paths, vec!["/srv", "/opt"]);
-        assert_eq!(reloaded.sync[0].propagate_deletes, Some(true));
 
         // Settings still untouched.
         assert_eq!(reloaded.settings.default_timeout, 30);
@@ -670,7 +702,6 @@ recursive = false
                 paths: vec![],
                 recursive: false,
                 mode: None,
-                propagate_deletes: None,
                 source: None,
             },
         );
@@ -739,7 +770,6 @@ max_concurrency = 10  # max 50
             paths: vec!["/tmp".into()],
             recursive: true,
             mode: Some("0644".into()),
-            propagate_deletes: Some(false),
             source: Some("host1".into()),
         };
         let sync_json = serde_json::to_value(&sync_sample).unwrap();
@@ -821,7 +851,6 @@ name = "nginx-config"
 paths = ["/etc/nginx/nginx.conf", "/etc/nginx/conf.d"]
 recursive = true
 mode = "0644"
-propagate_deletes = true
 source = "web-prod-1"
 "#;
         let parsed_sync: SyncEntry = toml::from_str(sync_example).unwrap();

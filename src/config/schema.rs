@@ -84,9 +84,6 @@ pub struct Settings {
     #[serde(default = "default_conflict_strategy")]
     pub conflict_strategy: ConflictStrategy,
 
-    #[serde(default)]
-    pub propagate_deletes: bool,
-
     #[serde(default = "default_concurrency")]
     pub max_concurrency: usize,
 
@@ -115,7 +112,6 @@ impl Default for Settings {
             default_timeout: default_timeout(),
             data_retention_days: default_retention(),
             conflict_strategy: default_conflict_strategy(),
-            propagate_deletes: false,
             max_concurrency: default_concurrency(),
             max_per_host_concurrency: default_per_host_concurrency(),
             skipped_hosts: Vec::new(),
@@ -244,7 +240,6 @@ pub struct SyncEntry {
     #[serde(default)]
     pub recursive: bool,
     pub mode: Option<String>,
-    pub propagate_deletes: Option<bool>,
     /// Fixed source host — bypass automatic source selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,

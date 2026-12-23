@@ -254,6 +254,9 @@ fn ensure_names_exist(kind: &str, available: &[&str], names: &[String]) -> Resul
 /// Load the config; with an explicit `-c` path that does not exist, error
 /// unless `allow_missing` (B36). The default path may be missing (empty config).
 fn load_config(config_path: Option<&Path>, allow_missing: bool) -> Result<AppConfig> {
+    if let Some(warning) = crate::config::app::removed_key_warning(config_path) {
+        eprintln!("sshi: {warning}");
+    }
     match crate::config::app::load(config_path)? {
         Some(c) => Ok(c),
         None if config_path.is_some() && !allow_missing => {
