@@ -11,7 +11,7 @@ pub async fn cleanup(db: &DbHandle, retention_days: u64) -> Result<()> {
         return Ok(());
     }
 
-    let cutoff_secs = retention_days * 86400;
+    let cutoff_secs = i64::try_from(retention_days * 86400)?;
 
     db.execute(
         "DELETE FROM check_snapshots WHERE collected_at < (strftime('%s', 'now') - ?1)",

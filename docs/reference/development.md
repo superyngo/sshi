@@ -40,6 +40,9 @@ Every change merges into `main` only after `cargo test`, `cargo test --no-defaul
 `RUSTFLAGS=-D warnings` on ubuntu and macos). To revert a regression, revert the merge commit on
 `main` — the branch history is the rollback.
 
+CI also runs `cargo audit`, which fails on any known vulnerability in `Cargo.lock`, so a newly
+published advisory can fail an unrelated change. Unmaintained-crate notices do not fail it.
+
 ## Code Style Guidelines
 
 ### Error Handling
