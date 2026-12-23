@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-23
 
+- fix: refuse a folder as the --out path before any work (B119): an existing folder, or a path that ends in a slash, now stops the command before a host is contacted
 - chore(deps): upgrade rusqlite, russh and the lockfile, and audit in CI (B114): clears all 10 advisories `cargo audit` reported, the accepted `rsa` one included; about 170 packages change version. Building now needs Rust 1.89 or newer
 - docs: record the root causes of B119 and B120 in `docs/plan/BACKLOG.md`
 - fix: open the right host from View and refresh it on config changes (B108): with a target filter, `e` in View → List could open another host's form; hosts and probes added in the Config tab or through `E` now show in View without a restart

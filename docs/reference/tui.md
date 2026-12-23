@@ -207,7 +207,7 @@ Focus moves linearly through focusable elements using `↑` / `↓` / `j` / `k`:
 5. `Timeout`: Per-host execution timeout in seconds. `←` / `→` adjusts by $\pm 5\text{s}$ (minimum 1s).
 6. `Serial`: Toggle parallel vs serial ($1$ host at a time) execution. `Space` or `S` toggles.
 7. `DryRun`: Toggle dry-run preview mode. `Space` or `D` toggles.
-8. `Out`: Path to write report output (`-o/--out`). `Enter` activates input; `Delete` clears. A path the report could not be written to (wrong format, missing folder) shows an error in the footer and the operation does not start.
+8. `Out`: Path to write report output (`-o/--out`). `Enter` activates input; `Delete` clears. A path the report could not be written to (wrong format, missing folder, a folder instead of a file) shows an error in the footer and the operation does not start.
 9. **Command-Specific Fields**:
    - `Check`: `CheckName` (multi-select picker or comma-separated names).
    - `Run`: `Command` (command line string), `Sudo` (boolean toggle).

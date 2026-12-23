@@ -314,10 +314,15 @@ fn summarize(results: &[HostResult]) -> ReportSummary {
     }
 }
 
-/// Fail if [`write_report`] could not write to `out`: unsupported format, or a
-/// folder that does not exist. Called before any remote work (B99).
+/// Fail if [`write_report`] could not write to `out`: unsupported format, a
+/// folder that does not exist, or a path that is a folder. Called before any
+/// remote work (B99, B119).
 pub fn check_report_path(out: &str, configured_default: Option<&str>) -> Result<()> {
     let path = crate::util::expand_tilde(Path::new(out));
+    // `Path::parent` ignores a trailing slash, so look at the text itself.
+    if path.is_dir() || out.ends_with(std::path::is_separator) {
+        bail!("Report path '{out}' is a folder; give a file name");
+    }
     ReportFormat::of(&path, configured_default)?;
     match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() && !dir.is_dir() => {
@@ -506,6 +511,11 @@ mod tests {
         assert!(err("", Some("csv")).contains("'.csv'"));
         assert!(err(&at("r"), Some("csv")).contains("'.csv'"));
         assert!(err(&at("nodir/r.json"), None).contains("nodir"));
+        // B119: a folder, whether it exists or only ends in a slash.
+        std::fs::create_dir(dir.path().join("d.json")).unwrap();
+        for folder in [".", "d.json", "d.json/", "missing/"] {
+            assert!(err(&at(folder), None).contains("is a folder"), "{folder}");
+        }
         assert!(
             !dir.path().join("r.json").exists(),
             "checking writes nothing"
