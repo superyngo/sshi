@@ -169,7 +169,10 @@ mod tests {
             for v in NASTY {
                 match quote_arg(shell, v) {
                     Ok(q) => match shell {
-                        ShellType::Sh => assert_eq!(run_sh(&format!("printf %s {q}")), *v),
+                        ShellType::Sh if cfg!(unix) => {
+                            assert_eq!(run_sh(&format!("printf %s {q}")), *v)
+                        }
+                        ShellType::Sh => {}
                         ShellType::PowerShell => {
                             assert!(q.starts_with('\'') && q.ends_with('\''));
                             assert_eq!(ps_outside_literals(&q), "", "{q}");

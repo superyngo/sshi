@@ -176,14 +176,15 @@ mod tests {
     #[test]
     fn app_dir_prefers_absolute_xdg_then_platform_default() {
         let home = Path::new("/h");
-        let xdg = std::ffi::OsStr::new("/x");
+        // On Windows a path without a drive is not absolute.
+        let xdg = Path::new(if cfg!(windows) { "C:\\x" } else { "/x" });
         assert_eq!(
-            resolve_app_dir(AppDir::Config, home, Some(xdg)),
-            PathBuf::from("/x/sshi")
+            resolve_app_dir(AppDir::Config, home, Some(xdg.as_os_str())),
+            xdg.join("sshi")
         );
         assert_eq!(
-            resolve_app_dir(AppDir::State, home, Some(xdg)),
-            PathBuf::from("/x/sshi")
+            resolve_app_dir(AppDir::State, home, Some(xdg.as_os_str())),
+            xdg.join("sshi")
         );
         // A relative XDG value is invalid per the spec and ignored.
         let rel = std::ffi::OsStr::new("rel");
