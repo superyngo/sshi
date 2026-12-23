@@ -57,6 +57,7 @@ impl Context {
         let db = DbHandle::new(conn);
         let timeout = target.timeout.unwrap_or(config.settings.default_timeout);
         let mode = resolve_target_mode(target, &config)?;
+        ensure_targets_exist(&config, &mode, &target.skip)?;
 
         Ok(Self {
             config: Arc::new(config),
@@ -359,6 +360,33 @@ fn resolve_target_mode(target: &TargetArgs, config: &AppConfig) -> Result<Target
     }
 }
 
+/// B100: error naming every `--host`, `--group` or `--skip` name that is not in
+/// the config. Empty names (`--skip "$UNSET"`, a trailing comma) are ignored.
+fn ensure_targets_exist(config: &AppConfig, mode: &TargetMode, skip: &[String]) -> Result<()> {
+    let hosts: BTreeSet<String> = config.host.iter().map(|h| h.name.clone()).collect();
+    let check = |kind: &str, flag: &str, known: &BTreeSet<String>, names: &[String]| {
+        let unknown: Vec<String> = names
+            .iter()
+            .filter(|n| !n.is_empty() && !known.contains(*n))
+            .map(|n| format!("'{n}'"))
+            .collect();
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let mut msg = format!("Unknown {kind} in {flag}: {}", unknown.join(", "));
+        append_available_hints(config, &mut msg);
+        bail!("{msg}")
+    };
+    match mode {
+        TargetMode::Hosts(names) => check("host", "--host", &hosts, names)?,
+        TargetMode::Groups(names) => {
+            check("group", "--group", &collect_available_groups(config), names)?
+        }
+        TargetMode::All | TargetMode::Shell(_) => {}
+    }
+    check("host", "--skip", &hosts, skip)
+}
+
 /// Append available groups and hosts to hint message.
 fn append_available_hints(config: &AppConfig, hint: &mut String) {
     let groups = collect_available_groups(config);
@@ -387,7 +415,6 @@ fn collect_available_groups(config: &AppConfig) -> BTreeSet<String> {
     groups
 }
 
-/// Drop any host whose name appears in `skip`. Unknown names are ignored.
 /// Hosts `mode` selects from `config`, minus the `skip` names — the single
 /// target resolver behind the CLI (`Context::resolve_hosts`, which adds the
 /// "no hosts matched" hints) and the TUI (B54).
@@ -416,6 +443,8 @@ pub fn select_hosts(config: &AppConfig, mode: &TargetMode, skip: &[String]) -> V
     filter_skipped(hosts, skip)
 }
 
+/// Drop any host whose name appears in `skip`. Unknown names are ignored here;
+/// the CLI rejects them in `ensure_targets_exist`.
 fn filter_skipped(hosts: Vec<Arc<HostEntry>>, skip: &[String]) -> Vec<Arc<HostEntry>> {
     if skip.is_empty() {
         return hosts;
@@ -456,6 +485,61 @@ mod tests {
         assert!(ensure_names_exist("check", &avail, &[]).is_ok());
         let none = ensure_names_exist("sync", &[], &["x".to_string()]).unwrap_err();
         assert!(none.to_string().contains("available: none"), "{none}");
+    }
+
+    /// B100: a `--host`, `--group` or `--skip` name that is not in the config
+    /// is an error, even when other names match.
+    #[tokio::test]
+    async fn new_rejects_unknown_target_names() {
+        use clap::Parser;
+        #[derive(Parser)]
+        #[command(disable_help_flag = true)]
+        struct Args {
+            #[command(flatten)]
+            target: TargetArgs,
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.settings.state_dir = Some(dir.path().to_path_buf());
+        for (name, group) in [("web1", "g1"), ("web2", "g2")] {
+            cfg.host.push(Arc::new(HostEntry {
+                groups: vec![group.to_string()],
+                ..host(name)
+            }));
+        }
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, toml::to_string(&cfg).unwrap()).unwrap();
+
+        let cases: [(&[&str], Option<&str>); 11] = [
+            (&["-h", "web1,typo"], Some("Unknown host in --host: 'typo'")),
+            (&["-h", "web1, web2"], Some("--host: ' web2'")),
+            (
+                &["-g", "g1,gtypo"],
+                Some("Unknown group in --group: 'gtypo'"),
+            ),
+            (&["-a", "--skip", "web22"], Some("in --skip: 'web22'")),
+            (&["-g", "g1", "--skip", "x,y"], Some("in --skip: 'x', 'y'")),
+            (&["-h", "web1,web2"], None),
+            (&["-g", "g1,g2"], None),
+            (&["-a", "--skip", "web2"], None),
+            // A skipped host outside the targeted group is still a known name.
+            (&["-g", "g1", "--skip", "web2"], None),
+            // Empty names are not typos: `--skip "$UNSET"`, trailing comma.
+            (&["-a", "--skip", ""], None),
+            (&["-h", "web1,"], None),
+        ];
+        for (args, want) in cases {
+            let args = Args::parse_from([&["sshi"], args].concat());
+            let got = Context::new(&args.target, Some(&path)).await;
+            match (got.err().map(|e| e.to_string()), want) {
+                (None, None) => {}
+                (Some(msg), Some(want)) => {
+                    assert!(msg.contains(want), "{msg}");
+                    assert!(msg.contains("Available hosts: web1, web2"), "{msg}");
+                }
+                (got, want) => panic!("{:?}: got {got:?}, want {want:?}", args.target),
+            }
+        }
     }
 
     /// B36: a missing explicit `-c` path is an error unless the caller allows

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-23
 
+- fix: refuse unknown --host, --group and --skip names (B100): a mistyped name now stops the command before any host is contacted, instead of running on the names that matched. Unknown `--skip` names were ignored before; `init --skip` is unchanged
+- docs: record the root cause of B102 in `docs/plan/BACKLOG.md`
 - docs: record the root cause of B100 in `docs/plan/BACKLOG.md`
 - fix: check the --out path and format before any work (B99): a wrong extension, a wrong `default_output_format` or a missing folder now stops every command, dry runs included, before a host is contacted; the TUI does not start the operation
 - docs: record the root cause of B99 and a cmd-host finding for B94 in `docs/plan/BACKLOG.md`

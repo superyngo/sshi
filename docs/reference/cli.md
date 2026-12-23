@@ -62,7 +62,7 @@ These optional flags modify how targeted hosts are filtered and how connections 
 
 | Flag | Description |
 |---|---|
-| `--skip <HOSTS>` | Comma-separated list of host names to exclude from the resolved target list. Unknown host names in `--skip` are ignored. |
+| `--skip <HOSTS>` | Comma-separated list of host names to exclude from the resolved target list. A name in `--host`, `--group` or `--skip` that is not in the config is an error (exit 1) before any host is contacted; empty names are ignored. |
 | `--serial` | Execute operations sequentially one host at a time (sets global concurrency and per-host concurrency to `1`). Overrides `settings.max_concurrency` and `settings.max_per_host_concurrency`. |
 | `--timeout <SECS>` | Override per-host connection and execution timeout in seconds. Overrides `settings.default_timeout`. |
 | `-H, --help` | Print subcommand-specific help. Subcommands use `-H` because `-h` is reserved for `--host`. |
