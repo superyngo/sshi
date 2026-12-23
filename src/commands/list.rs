@@ -7,7 +7,6 @@ use crate::config::schema::{CheckEntry, HostEntry, SyncEntry};
 use super::Context;
 
 /// Structured result of `list`, for both stdout printing and the TUI View tab.
-#[derive(Default)]
 pub struct ListData {
     pub hosts: Vec<HostEntry>,
     pub checks: Vec<CheckEntry>,
@@ -18,7 +17,7 @@ pub struct ListData {
 ///
 /// Fallible because `resolve_hosts` surfaces a diagnostic error when no hosts
 /// match the filter; `run` propagates it to preserve CLI behavior, while the
-/// TUI View tab calls `.unwrap_or_default()` at its own call site.
+/// TUI View tab shows no hosts but keeps the checks and syncs.
 pub fn list_core(ctx: &Context) -> Result<ListData> {
     Ok(ListData {
         hosts: ctx.resolve_hosts()?.iter().map(|a| (**a).clone()).collect(),

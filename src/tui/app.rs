@@ -1620,8 +1620,15 @@ impl App {
                         skip: self.target_filter.skip.clone(),
                         auth_sender: None,
                     };
+                    // No host matches: the checks and syncs still apply (B120).
                     self.view.list =
-                        Some(crate::commands::list::list_core(&ctx).unwrap_or_default());
+                        Some(crate::commands::list::list_core(&ctx).unwrap_or_else(|_| {
+                            crate::commands::list::ListData {
+                                hosts: Vec::new(),
+                                checks: self.config.check.clone(),
+                                syncs: self.config.sync.clone(),
+                            }
+                        }));
                     self.view.dirty = false;
                 }
             }
@@ -4994,6 +5001,33 @@ mod navbar_focus_tests {
             app.active_tab,
             TabId::View,
             "web2 is no longer in the config"
+        );
+    }
+
+    /// B120: checks and syncs do not depend on the target filter, so List keeps
+    /// them when no host matches, and `e` still opens them.
+    #[test]
+    fn list_keeps_checks_when_no_host_matches() {
+        use crate::tui::tabs::config_tab::SidebarItem;
+        let mut app = minimal_app();
+        Arc::make_mut(&mut app.config)
+            .host
+            .push(test_host("web1", "g1"));
+        app.target_filter.mode = TargetFilterMode::Groups;
+        app.view.op = ViewOperationKind::List;
+        app.refresh_view();
+        let list = app.view.list.as_ref().unwrap();
+        assert!(list.hosts.is_empty());
+        assert_eq!(list.checks.len(), 1);
+
+        app.active_tab = TabId::View;
+        app.view.focus = ViewFocus::Result;
+        app.checkout_viewport.selected = 5; // three host lines, blank, title, check
+        app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(
+            app.config_tab.items[app.config_tab.sidebar_vp.selected],
+            SidebarItem::Check(0)
         );
     }
 
