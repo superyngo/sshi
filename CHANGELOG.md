@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-23
 
+- docs: record the root cause of B100 in `docs/plan/BACKLOG.md`
 - fix: check the --out path and format before any work (B99): a wrong extension, a wrong `default_output_format` or a missing folder now stops every command, dry runs included, before a host is contacted; the TUI does not start the operation
 - docs: record the root cause of B99 and a cmd-host finding for B94 in `docs/plan/BACKLOG.md`
 - fix(host): quote PowerShell's typographic single quotes (B93): a crafted file name synced to a PowerShell or cmd host could run commands there, and a name like `Bob’s notes.txt` made the whole host's file check fail
