@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-23
 
+- ci: release only tested code from its own tag (B115): a manual run builds the tag it is given instead of the branch it was started from, and publishes only when `publish` is ticked; the CI checks run before every release build; CI also runs on Windows; `cross` is pinned; only the publishing job can write to the repository
 - docs: record the root cause of B115 in `docs/plan/BACKLOG.md`
 - fix(tui): keep checks and syncs in View → List when no host matches (B120): they do not depend on the target filter
 - fix: refuse a folder as the --out path before any work (B119): an existing folder, or a path that ends in a slash, now stops the command before a host is contacted
