@@ -6,16 +6,28 @@ use anyhow::{bail, Result};
 
 use crate::config::schema::ShellType;
 
+/// The characters PowerShell accepts as a single quote: `'` and U+2018–U+201B.
+const PS_SINGLE_QUOTES: [char; 5] = ['\'', '‘', '’', '‚', '‛'];
+
 /// Quote `s` as one literal argument for `shell`. No expansion of any kind.
 ///
 /// - sh: `'…'`, embedded `'` as `'\''`.
-/// - PowerShell: `'…'`, embedded `'` as `''`.
+/// - PowerShell: `'…'`, each embedded [`PS_SINGLE_QUOTES`] character doubled.
 /// - Cmd: `"…"`; values containing `"`, `%`, `!`, CR or LF are refused because
 ///   cmd has no reliable escape for them inside quotes.
 pub fn quote_arg(shell: ShellType, s: &str) -> Result<String> {
     Ok(match shell {
         ShellType::Sh => format!("'{}'", s.replace('\'', "'\\''")),
-        ShellType::PowerShell => format!("'{}'", s.replace('\'', "''")),
+        ShellType::PowerShell => {
+            let mut out = String::from("'");
+            for c in s.chars() {
+                if PS_SINGLE_QUOTES.contains(&c) {
+                    out.push(c);
+                }
+                out.push(c);
+            }
+            out + "'"
+        }
         ShellType::Cmd => {
             check_cmd_safe(s)?;
             format!("\"{s}\"")
@@ -124,7 +136,29 @@ mod tests {
         "x & echo PWNED",
         "%PATH%",
         "a|b>c",
+        "Bob’s notes.txt",
+        "x’ + (ni PWNED) + ‘y.txt",
+        "‘’‚‛",
     ];
+
+    /// The parts of a PowerShell command outside its `'…'` literals. Any of
+    /// the five single quotes opens or closes one; a pair inside is an escape.
+    fn ps_outside_literals(cmd: &str) -> String {
+        let (mut out, mut inside) = (String::new(), false);
+        let mut chars = cmd.chars().peekable();
+        while let Some(c) = chars.next() {
+            if !PS_SINGLE_QUOTES.contains(&c) {
+                if !inside {
+                    out.push(c);
+                }
+            } else if inside && chars.next_if(|n| PS_SINGLE_QUOTES.contains(n)).is_some() {
+            } else {
+                inside = !inside;
+            }
+        }
+        assert!(!inside, "unterminated literal: {cmd}");
+        out
+    }
 
     /// Parity: every shell either quotes each nasty value or refuses it.
     /// sh output is executed by a real `sh`, which must echo it back intact
@@ -138,7 +172,7 @@ mod tests {
                         ShellType::Sh => assert_eq!(run_sh(&format!("printf %s {q}")), *v),
                         ShellType::PowerShell => {
                             assert!(q.starts_with('\'') && q.ends_with('\''));
-                            assert!(!q[1..q.len() - 1].replace("''", "").contains('\''), "{q}");
+                            assert_eq!(ps_outside_literals(&q), "", "{q}");
                         }
                         ShellType::Cmd => {
                             assert!(!q[1..q.len() - 1].contains(['"', '%', '!']), "{q}")
@@ -159,6 +193,8 @@ mod tests {
         use crate::commands::sync::collect::{build_batch_metadata_cmd, build_dir_expand_cmd};
         use crate::metrics::probes::batch_path_command;
         let path = "~/a b/$(touch PWNED);`touch PWNED`".to_string();
+        // PowerShell only: a typographic quote must not end the literal (B93).
+        let curly = "~/x’ + (touch PWNED) + ‘y".to_string();
         let probe = [(path.clone(), "l$(touch PWNED)".to_string())];
         for shell in [ShellType::Sh, ShellType::PowerShell, ShellType::Cmd] {
             let mut cmds = vec![
@@ -168,6 +204,12 @@ mod tests {
             match batch_path_command(shell, &probe) {
                 Ok(c) => cmds.push(c),
                 Err(_) => assert_eq!(shell, ShellType::Cmd),
+            }
+            if shell == ShellType::PowerShell {
+                let paths = std::slice::from_ref(&curly);
+                cmds.push(build_batch_metadata_cmd(paths, shell));
+                cmds.push(build_dir_expand_cmd(paths, true, shell));
+                cmds.push(batch_path_command(shell, &[(curly.clone(), curly.clone())]).unwrap());
             }
             for c in cmds {
                 match shell {
@@ -179,8 +221,7 @@ mod tests {
                     ShellType::Sh => {}
                     ShellType::PowerShell => {
                         // Payload only ever appears inside a '…' literal.
-                        let outside: String = c.split('\'').step_by(2).collect::<Vec<_>>().join("");
-                        assert!(!outside.contains("touch PWNED"), "{c}");
+                        assert!(!ps_outside_literals(&c).contains("touch PWNED"), "{c}");
                     }
                     // PowerShell-in-cmd is pure base64; the native probe keeps the
                     // path in one "…" (cmd has no $() / backticks) and ^-escapes
