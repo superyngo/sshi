@@ -122,6 +122,10 @@ fn copy_missing(from: &Path, to: &Path) -> std::io::Result<()> {
 /// first use (prints one line to stderr when it does).
 pub fn app_dir(kind: AppDir) -> anyhow::Result<PathBuf> {
     use anyhow::Context;
+    // B85: a unit test must never read or write the developer's real files.
+    if cfg!(test) {
+        panic!("test reached the real {kind:?} directory; pass a temporary path");
+    }
     let home = dirs::home_dir().context("Cannot determine home directory")?;
     let target = resolve_app_dir(kind, &home, std::env::var_os(kind.xdg_var()).as_deref());
     if let Some(legacy) = kind.legacy_dir(&home) {

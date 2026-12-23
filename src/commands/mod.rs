@@ -513,7 +513,10 @@ mod tests {
     #[cfg(feature = "tui")]
     #[test]
     fn from_tui_parts_shares_appconfig_arc_with_caller() {
-        let cfg = Arc::new(crate::config::schema::AppConfig::default());
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = crate::config::schema::AppConfig::default();
+        cfg.settings.state_dir = Some(dir.path().to_path_buf());
+        let cfg = Arc::new(cfg);
         let ctx = Context::from_tui_parts(
             Arc::clone(&cfg),
             None,

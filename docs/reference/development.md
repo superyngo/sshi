@@ -73,6 +73,7 @@ Every change merges into `main` only after `cargo test`, `cargo test --no-defaul
 - Place tests in `#[cfg(test)]` modules at file bottom
 - Write helper functions for test data setup
 - Use in-memory SQLite for DB tests: `Connection::open_in_memory()`
+- Pass a temporary `config_path` / `state_dir`: resolving the default directory (`util::app_dir`) panics in unit tests
 - Test public APIs, not implementation details
 - Use descriptive test function names; `test_` prefix is optional
 

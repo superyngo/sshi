@@ -697,7 +697,9 @@ mod tests {
 
     #[test]
     fn persist_init_result_writes_skip_list() {
-        let ctx = build_test_ctx();
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = build_test_ctx();
+        ctx.config_path = Some(dir.path().join("config.toml"));
         let plan = InitPlan {
             skip: vec!["host-x".to_string()],
             ..Default::default()

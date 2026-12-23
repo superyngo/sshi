@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-23
 
+- test: keep unit tests off the real config and state directories (B85): the two tests that saved the developer's real `config.toml` and opened the real `sshi.db` use a temporary directory, and `util::app_dir` panics under `cfg!(test)` so a new one fails instead
 - docs: add the 2026-12-23 code audit ([docs/audit/2026-12-23-code-audit.md](docs/audit/2026-12-23-code-audit.md)) and file its findings as B85–B117 in `docs/plan/BACKLOG.md`; B92 records the decision to remove `propagate_deletes`
 
 ### 2026-12-17
