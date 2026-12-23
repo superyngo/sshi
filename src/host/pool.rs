@@ -21,6 +21,23 @@ pub struct SshPool {
     pub(crate) session_pool: Arc<RusshSessionPool>,
     pub limiter: ConcurrencyLimiter,
     pub progress: SyncProgress,
+    failed: Vec<(String, String)>,
+    sftp_failed: Vec<(String, String)>,
+}
+
+/// Re-key session-pool failures (keyed by `ssh_host`) by config host `name`:
+/// one entry per failed host, also when several share an `ssh_host`.
+fn by_host_name(
+    hosts: &[Arc<HostEntry>],
+    failures: Vec<(String, String)>,
+) -> Vec<(String, String)> {
+    hosts
+        .iter()
+        .filter_map(|h| {
+            let (_, err) = failures.iter().find(|(key, _)| *key == h.ssh_host)?;
+            Some((h.name.clone(), err.clone()))
+        })
+        .collect()
 }
 
 impl SshPool {
@@ -77,6 +94,8 @@ impl SshPool {
 
         Ok((
             Self {
+                failed: by_host_name(hosts, session_pool.failed_hosts()),
+                sftp_failed: by_host_name(hosts, session_pool.sftp_failed_hosts()),
                 session_pool: Arc::new(session_pool),
                 limiter,
                 progress,
@@ -85,9 +104,9 @@ impl SshPool {
         ))
     }
 
-    /// Get names and errors of all failed hosts.
+    /// Get config names and errors of all failed hosts.
     pub fn failed_hosts(&self) -> Vec<(String, String)> {
-        self.session_pool.failed_hosts()
+        self.failed.clone()
     }
 
     /// Filter a host list to only reachable hosts.
@@ -101,9 +120,9 @@ impl SshPool {
             .collect()
     }
 
-    /// Get names and errors of hosts that failed the SFTP probe.
+    /// Get config names and errors of hosts that failed the SFTP probe.
     pub fn sftp_failed_hosts(&self) -> Vec<(String, String)> {
-        self.session_pool.sftp_failed_hosts()
+        self.sftp_failed.clone()
     }
 
     /// Filter a host list to only hosts that passed the SFTP probe.
@@ -150,6 +169,38 @@ mod tests {
         assert!(pool.sftp_failed_hosts().is_empty());
         assert!(pool.filter_reachable(&[]).is_empty());
         assert!(pool.filter_sftp_capable(&[]).is_empty());
+        pool.shutdown().await;
+    }
+
+    /// B63, B91: one entry per host, by name; the SFTP list goes through here too.
+    #[test]
+    fn by_host_name_gives_each_host_one_entry() {
+        let hosts = [
+            Arc::new(HostEntry::placeholder("web2", "h2")),
+            Arc::new(HostEntry::placeholder("up", "h1")),
+            Arc::new(HostEntry::placeholder("web3", "h2")),
+        ];
+        let twice = vec![("h2".into(), "refused".into()); 2];
+        assert_eq!(
+            by_host_name(&hosts, twice),
+            [
+                ("web2".to_string(), "refused".to_string()),
+                ("web3".to_string(), "refused".to_string())
+            ]
+        );
+    }
+
+    /// B91: hosts that failed to connect are reported once each, under their
+    /// config name, also when two of them share an `ssh_host`.
+    #[tokio::test]
+    async fn failed_hosts_are_reported_once_by_config_name() {
+        let hosts = [
+            Arc::new(HostEntry::placeholder("web2", "127.0.0.1:1")),
+            Arc::new(HostEntry::placeholder("web3", "127.0.0.1:1")),
+        ];
+        let (pool, _) = SshPool::setup(&hosts, 5, 4, 4, None).await.unwrap();
+        let names: Vec<String> = pool.failed_hosts().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["web2", "web3"]);
         pool.shutdown().await;
     }
 

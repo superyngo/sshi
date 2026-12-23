@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-23
 
+- fix(host): report a failed host under its config name (B91): `check`, `run`, `exec`, `cp` and `sync` used the `ssh_host` when the two differ, so `checkout` kept showing a dead host as online; `sync` no longer repeats the failure when two hosts share an `ssh_host`
 - docs: record the root cause of B91 in `docs/plan/BACKLOG.md`
 - fix(tui): commit a Config edit to its own entry before a click acts (B89): clicking another host saved the typed value to that host, and clicking a tab typed its number into the field; the add/edit form, list editors and group pickers commit first too
 - docs: record the root cause of B89 in `docs/plan/BACKLOG.md`

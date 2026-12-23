@@ -86,9 +86,9 @@ pub struct SshPool {
   - When `probe_sftp` is enabled (e.g. for `sync` and `cp`), executes `run_sftp_probe` against all reachable hosts and updates progress counts with effectively capable hosts.
 - **Host Filtering**:
   - `filter_reachable(&hosts)`: Returns only `HostEntry` items whose SSH connection succeeded.
-  - `failed_hosts()`: Returns `(host_alias, error_message)` for connection failures.
+  - `failed_hosts()`: Returns `(host name, error_message)` for connection failures, one entry per host. The name is the config `name`, not the `ssh_host` that `RusshSessionPool` uses as its key.
   - `filter_sftp_capable(&hosts)`: Returns only `HostEntry` items that passed the SFTP capability probe.
-  - `sftp_failed_hosts()`: Returns `(host_alias, error_message)` for SFTP probe failures.
+  - `sftp_failed_hosts()`: Returns `(host name, error_message)` for SFTP probe failures, in the same form.
 - **Shutdown**: Clears progress displays and unwraps `session_pool` to execute `RusshSessionPool::shutdown()`.
 
 ---
