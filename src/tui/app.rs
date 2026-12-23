@@ -4938,8 +4938,10 @@ mod navbar_focus_tests {
 
     pub(super) fn minimal_app() -> App {
         let id = TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let state_path = TEST_DIR.path().join(format!("tui_state_{}.toml", id));
-        minimal_app_with_state_path(state_path)
+        // A folder per app: tests that share one race to create its database (B121).
+        let state_dir = TEST_DIR.path().join(id.to_string());
+        std::fs::create_dir(&state_dir).unwrap();
+        minimal_app_with_state_path(state_dir.join("tui_state.toml"))
     }
 
     fn minimal_app_with_state_path(state_file_path: std::path::PathBuf) -> App {
