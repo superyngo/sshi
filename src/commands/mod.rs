@@ -207,6 +207,15 @@ impl Context {
         )
     }
 
+    /// B99: error if the `--out` report could not be written, before any work.
+    pub fn ensure_report_path(&self, output: &crate::cli::OutputArgs) -> Result<()> {
+        let default = self.config.settings.default_output_format.as_deref();
+        match &output.out {
+            Some(out) => crate::output::report::check_report_path(out, default),
+            None => Ok(()),
+        }
+    }
+
     /// B36: error if an explicit `-n` name matches no `[[check]]` entry.
     pub fn ensure_check_names(&self, names: &[String]) -> Result<()> {
         let avail: Vec<&str> = self

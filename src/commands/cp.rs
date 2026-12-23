@@ -200,6 +200,7 @@ pub async fn run(
     dry_run: bool,
     output: &crate::cli::OutputArgs,
 ) -> Result<HostOutcome> {
+    ctx.ensure_report_path(output)?;
     if dry_run {
         let transfers = plan_transfers(local, remote)?;
         let remote_base = remote.unwrap_or("~");

@@ -1214,6 +1214,13 @@ impl App {
             self.error = Some("Operation already running".to_string());
             return true;
         }
+        if let Some(out) = self.out_path() {
+            let default = self.config.settings.default_output_format.as_deref();
+            if let Err(e) = crate::output::report::check_report_path(&out, default) {
+                self.error = Some(e.to_string());
+                return true;
+            }
+        }
         let target_mode = build_target_mode(&self.target_filter, &self.config);
         let targets: Vec<String> =
             match resolve_target_names(&target_mode, &self.config, &self.target_filter.skip) {
@@ -4928,6 +4935,28 @@ mod navbar_focus_tests {
             auth_sender: None,
         };
         App::from_context_with_state_path(&ctx, None, state_file_path)
+    }
+
+    /// B99: a report path that cannot be written stops the operation from starting.
+    #[tokio::test]
+    async fn bad_report_path_does_not_start_the_operation() {
+        let mut app = minimal_app();
+        let mut cfg = (*app.config).clone();
+        cfg.host
+            .push(Arc::new(crate::config::schema::HostEntry::placeholder(
+                "dead",
+                "127.0.0.1:1",
+            )));
+        app.config = Arc::new(cfg);
+        app.operate.run_command.value = "true".to_string();
+        app.operate.out_input.value = "r.csv".to_string();
+        assert!(app.execute_run());
+        assert!(app.running_op.is_none());
+        assert!(app.error.as_deref().unwrap_or_default().contains("'.csv'"));
+
+        app.operate.out_input.value.clear();
+        app.execute_run();
+        assert!(app.running_op.is_some(), "an empty field still runs");
     }
 
     /// B82: the overlay stack drives both drawing and keys — the topmost

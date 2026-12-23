@@ -87,6 +87,7 @@ pub async fn run(
     errors: bool,
     output: &crate::cli::OutputArgs,
 ) -> Result<()> {
+    ctx.ensure_report_path(output)?;
     let rows = log_core(
         ctx,
         last,

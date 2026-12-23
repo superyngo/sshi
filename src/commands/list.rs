@@ -29,6 +29,7 @@ pub fn list_core(ctx: &Context) -> Result<ListData> {
 }
 
 pub async fn run(ctx: &Context, output: &crate::cli::OutputArgs) -> Result<()> {
+    ctx.ensure_report_path(output)?;
     let ListData {
         hosts,
         checks,

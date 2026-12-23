@@ -308,6 +308,7 @@ pub async fn run(
     dry_run: bool,
     output: &crate::cli::OutputArgs,
 ) -> Result<HostOutcome> {
+    ctx.ensure_report_path(output)?;
     ctx.ensure_check_names(names)?;
     if dry_run {
         let hosts = ctx.resolve_hosts()?;

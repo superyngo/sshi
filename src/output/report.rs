@@ -1,5 +1,7 @@
 //! Structured JSON/JSONL report generation for command results.
 
+use std::path::Path;
+
 use anyhow::{bail, Result};
 use serde::Serialize;
 
@@ -312,6 +314,41 @@ fn summarize(results: &[HostResult]) -> ReportSummary {
     }
 }
 
+/// Fail if [`write_report`] could not write to `out`: unsupported format, or a
+/// folder that does not exist. Called before any remote work (B99).
+pub fn check_report_path(out: &str, configured_default: Option<&str>) -> Result<()> {
+    let path = crate::util::expand_tilde(Path::new(out));
+    ReportFormat::of(&path, configured_default)?;
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() && !dir.is_dir() => {
+            bail!("Report folder '{}' does not exist", dir.display())
+        }
+        _ => Ok(()),
+    }
+}
+
+enum ReportFormat {
+    Json,
+    Html,
+}
+
+impl ReportFormat {
+    /// Path extension > `configured_default` > "json".
+    fn of(path: &Path, configured_default: Option<&str>) -> Result<Self> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(configured_default.unwrap_or("json"))
+            .to_lowercase();
+        match ext.as_str() {
+            "json" => Ok(Self::Json),
+            "html" => Ok(Self::Html),
+            other => bail!("Unsupported output format '.{}'. Use .json or .html", other),
+        }
+    }
+}
+
 /// Write `report` to a file. Path semantics:
 /// - `""` → auto-generate `sshi-{command}-{YYYYMMDD-HHmmss}.{fmt}` in CWD
 /// - `*.json` → JSON
@@ -329,15 +366,13 @@ pub fn write_report(
     configured_default: Option<&str>,
 ) -> Result<String> {
     use anyhow::Context;
-    use std::path::Path;
 
     let auto_generated = out.is_empty();
-    let default_ext = configured_default.unwrap_or("json");
-    let auto_ext = if auto_generated { default_ext } else { "" };
 
     let path = if auto_generated {
         let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        format!("sshi-{}-{}.{}", command, ts, auto_ext)
+        let ext = configured_default.unwrap_or("json");
+        format!("sshi-{}-{}.{}", command, ts, ext)
     } else {
         // Expand a leading `~` — Windows shells and TUI fields don't.
         crate::util::expand_tilde(Path::new(out))
@@ -345,19 +380,9 @@ pub fn write_report(
             .into_owned()
     };
 
-    let ext = Path::new(&path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(default_ext)
-        .to_lowercase();
-
-    let content = match ext.as_str() {
-        "json" => serde_json::to_string_pretty(report)?,
-        "html" => super::html::render_html_report(report),
-        other => {
-            bail!("Unsupported output format '.{}'. Use .json or .html", other);
-        }
+    let content = match ReportFormat::of(Path::new(&path), configured_default)? {
+        ReportFormat::Json => serde_json::to_string_pretty(report)?,
+        ReportFormat::Html => super::html::render_html_report(report),
     };
 
     if auto_generated {
@@ -462,6 +487,29 @@ mod tests {
         let content = std::fs::read_to_string(&out_path).unwrap();
         let v: serde_json::Value = serde_json::from_str(&content).unwrap();
         assert_eq!(v["command"], "check");
+    }
+
+    /// B99: what `--out` cannot be written to is refused before any work.
+    #[test]
+    fn check_report_path_refuses_what_write_report_would() {
+        let dir = TempDir::new().unwrap();
+        let at = |p: &str| dir.path().join(p).to_str().unwrap().to_string();
+        let ok = [(at("r.json"), None), (at("r.HTML"), None), (at("r"), None)];
+        for (out, default) in ok {
+            check_report_path(&out, default).unwrap();
+        }
+        check_report_path("", None).unwrap();
+        check_report_path("", Some("html")).unwrap();
+        check_report_path("r.json", Some("csv")).unwrap();
+        let err = |out: &str, default| check_report_path(out, default).unwrap_err().to_string();
+        assert!(err(&at("r.csv"), None).contains("'.csv'"));
+        assert!(err("", Some("csv")).contains("'.csv'"));
+        assert!(err(&at("r"), Some("csv")).contains("'.csv'"));
+        assert!(err(&at("nodir/r.json"), None).contains("nodir"));
+        assert!(
+            !dir.path().join("r.json").exists(),
+            "checking writes nothing"
+        );
     }
 
     #[test]

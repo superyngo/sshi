@@ -85,7 +85,7 @@ sshi <command> [TARGETS] --out [PATH]
 - **`--out <path>.json`**: Writes a formatted JSON file containing metadata, target filter info, summary statistics, and per-host results.
 - **`--out <path>.html`**: Writes a self-contained HTML report with CSS styling and interactive layout.
 - **Tilde expansion**: Paths beginning with `~` are expanded to the user's home directory.
-- **Unsupported extensions**: Any file extension other than `.json` or `.html` returns an immediate error.
+- **Checked first**: An extension or `default_output_format` other than `json`/`html`, or a path in a folder that does not exist, is an error (exit 1) before any host is contacted, also with `--dry-run`.
 
 ---
 

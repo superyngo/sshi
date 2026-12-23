@@ -31,6 +31,7 @@ pub async fn run(
     combined_view: bool,
     output: &crate::cli::OutputArgs,
 ) -> Result<()> {
+    ctx.ensure_report_path(output)?;
     let report = checkout_core(ctx, combined_view)?;
     let columns = DisplayColumns {
         metrics: report.columns.clone(),

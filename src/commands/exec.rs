@@ -210,6 +210,7 @@ pub async fn run(
     dry_run: bool,
     output: &crate::cli::OutputArgs,
 ) -> Result<HostOutcome> {
+    ctx.ensure_report_path(output)?;
     let script_path = crate::util::expand_tilde(Path::new(script));
 
     if dry_run {
