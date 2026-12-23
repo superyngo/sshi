@@ -1707,6 +1707,16 @@ impl App {
                 if !overlay && self.text_input_active() {
                     self.handle_key(k(KeyCode::Enter))?;
                 }
+                // Config text inputs count as an overlay (B89).
+                if self.overlays() == [Overlay::Config] && self.config_tab.text_input_active() {
+                    let adding_group = self.config_tab.group_input_active();
+                    self.handle_key(k(KeyCode::Enter))?;
+                    // Drop the click if the value was rejected, or if a new group
+                    // re-sorted the rows it was aimed at.
+                    if adding_group || self.config_tab.text_input_active() {
+                        return Ok(true);
+                    }
+                }
                 self.click(hit)
             }
             _ => Ok(false),
@@ -5090,6 +5100,104 @@ mod navbar_focus_tests {
             MouseEventKind::ScrollUp,
         );
         assert_eq!(app.config_tab.sidebar_vp.selected, 1);
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+                .unwrap();
+        }
+    }
+
+    /// Config tab with hosts `alpha`/`bravo` and an inline edit open on
+    /// `alpha`'s field `field` (0 = name, 1 = ssh_host).
+    fn app_editing_alpha(field: usize) -> App {
+        use crate::config::schema::HostEntry;
+        let mut app = minimal_app();
+        let mut cfg = (*app.config).clone();
+        cfg.host = ["alpha", "bravo"]
+            .map(|n| Arc::new(HostEntry::placeholder(n, n)))
+            .to_vec();
+        app.config = Arc::new(cfg);
+        // Leaving the tab saves; never to the real config.
+        let id = TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        app.config_path = Some(TEST_DIR.path().join(format!("config_{id}.toml")));
+        app.active_tab = TabId::Config;
+        app.config_tab.reload(&app.config, None);
+        click(&mut app, Hit::Row(List::ConfigSidebar, 2));
+        click(&mut app, Hit::Row(List::ConfigFields, field));
+        click(&mut app, Hit::Row(List::ConfigFields, field));
+        assert!(app.config_tab.editing_field.is_some());
+        app
+    }
+
+    /// B89: a click during an inline edit commits to the entry being edited,
+    /// then acts; it never writes to the clicked entry or types into the field.
+    #[test]
+    fn click_during_inline_edit_commits_to_the_edited_entry() {
+        let mut app = app_editing_alpha(1);
+        type_text(&mut app, "X");
+        click(&mut app, Hit::Row(List::ConfigSidebar, 3));
+        assert!(app.config_tab.editing_field.is_none());
+        assert_eq!(app.config_tab.sidebar_vp.selected, 3);
+        assert_eq!(app.config.host[0].ssh_host, "alphaX");
+        assert_eq!(app.config.host[1].ssh_host, "bravo");
+
+        let mut app = app_editing_alpha(1);
+        type_text(&mut app, "X");
+        click(&mut app, Hit::Tab(TabId::Operate));
+        assert_eq!(app.config.host[0].ssh_host, "alphaX");
+        assert!(app.config_tab.editing_field.is_none());
+    }
+
+    /// B89: a rejected value keeps the edit open and drops the click.
+    #[test]
+    fn click_during_invalid_inline_edit_keeps_editing() {
+        let mut app = minimal_app();
+        app.active_tab = TabId::Config;
+        let before = app.config.settings.default_timeout;
+        click(&mut app, Hit::Row(List::ConfigSidebar, 0));
+        click(&mut app, Hit::Row(List::ConfigFields, 0));
+        click(&mut app, Hit::Row(List::ConfigFields, 0));
+        type_text(&mut app, "x");
+        click(&mut app, Hit::Row(List::ConfigSidebar, 1));
+        assert!(app.config_tab.editing_field.is_some());
+        assert_eq!(app.config_tab.sidebar_vp.selected, 0);
+        assert_eq!(app.config.settings.default_timeout, before);
+    }
+
+    /// B89: the entry form's text field and its group picker commit first too.
+    /// A new group re-sorts the picker, so that click toggles nothing.
+    #[test]
+    fn click_during_entry_form_text_input_commits_it() {
+        let mut app = app_editing_alpha(1);
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+            .unwrap();
+        type_text(&mut app, "a");
+        click(&mut app, Hit::Row(List::FormFields, 0));
+        type_text(&mut app, "zz");
+        click(&mut app, Hit::Row(List::FormFields, 1));
+        let form = app.config_tab.entry_form.as_ref().unwrap();
+        assert_eq!(form.active_input, None);
+        assert_eq!(form.fields[0].display_value, "zz");
+        assert_eq!(form.field_vp.selected, 1);
+
+        click(&mut app, Hit::Row(List::FormFields, 3));
+        click(&mut app, Hit::Row(List::FormFields, 3));
+        let picker = |app: &App| {
+            let form = app.config_tab.entry_form.as_ref().unwrap();
+            let p = form.group_picker.as_ref().unwrap();
+            (p.available.clone(), p.checked.clone(), p.add_input_active)
+        };
+        type_text(&mut app, "am");
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(picker(&app).0.len(), 1);
+        type_text(&mut app, "ab");
+        click(&mut app, Hit::Row(List::FormPicker, 0));
+        let (available, checked, adding) = picker(&app);
+        assert_eq!(available[0], "b");
+        assert_eq!((checked, adding), (vec![true, true], false));
     }
 
     /// B47: `e` on a sync row of View → List opens that entry's edit form,

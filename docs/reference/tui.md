@@ -73,7 +73,7 @@ Click targets come from the frame itself: every renderer records the rects it dr
 | Confirm popups | `[y] …` / `[n/Esc] …` buttons | — |
 | Help, Info, Log, report, progress | — | Scroll (`↑`/`↓`) |
 
-A click while a text field is being edited first commits it (`Enter`), then acts.
+A click while a text field is being edited first commits it (`Enter`), then acts. In the Config tab the click is dropped when the value is rejected (the edit stays open) or when it adds a group to a picker (the rows re-sort).
 
 ## Popups & overlays
 

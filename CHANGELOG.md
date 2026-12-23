@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-23
 
+- fix(tui): commit a Config edit to its own entry before a click acts (B89): clicking another host saved the typed value to that host, and clicking a tab typed its number into the field; the add/edit form, list editors and group pickers commit first too
 - docs: record the root cause of B89 in `docs/plan/BACKLOG.md`
 - feat(config)!: remove propagate_deletes, which sync never acted on (B92): the setting is gone from `[settings]`, `[[sync]]`, the TUI Config tab and the docs; an old config that has it still loads, warns on stderr when it is `true`, and loses the key on the next save
 - test: keep unit tests off the real config and state directories (B85): the two tests that saved the developer's real `config.toml` and opened the real `sshi.db` use a temporary directory, and `util::app_dir` panics under `cfg!(test)` so a new one fails instead

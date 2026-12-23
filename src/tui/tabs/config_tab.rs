@@ -652,6 +652,31 @@ impl ConfigTabState {
         false
     }
 
+    /// A text input of this tab is taking keystrokes.
+    pub fn text_input_active(&self) -> bool {
+        let form = self.entry_form.as_ref();
+        self.editing_field.is_some()
+            || self.group_input_active()
+            || self
+                .direct_vec_editor
+                .as_ref()
+                .is_some_and(|e| e.input_active)
+            || form.is_some_and(|f| {
+                f.active_input.is_some() || f.vec_editor.as_ref().is_some_and(|e| e.input_active)
+            })
+    }
+
+    /// The "new group" input of a group picker is taking keystrokes.
+    pub fn group_input_active(&self) -> bool {
+        let form = self.entry_form.as_ref();
+        self.direct_group_picker
+            .as_ref()
+            .is_some_and(|p| p.add_input_active)
+            || form
+                .and_then(|f| f.group_picker.as_ref())
+                .is_some_and(|p| p.add_input_active)
+    }
+
     pub fn is_any_popup_open(&self) -> bool {
         self.entry_form.is_some()
             || self.confirm.is_some()
