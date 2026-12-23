@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-23
 
+- fix: keep the history database private to its owner (B106): on Unix, `sshi.db`, `-wal` and `-shm` are now `0600`; existing files are tightened the next time `sshi` opens them. Other accounts lose access to a database shared through `state_dir`
+- docs: record the root cause of B108 in `docs/plan/BACKLOG.md`
 - fix: refuse a concurrency limit of 0 (B102): `max_concurrency` and `max_per_host_concurrency` must be at least 1; 0 made commands hang forever. A config file that contains 0 no longer loads; `sshi config` still opens it
 - docs: record the root cause of B106 in `docs/plan/BACKLOG.md`
 - fix: refuse unknown --host, --group and --skip names (B100): a mistyped name now stops the command before any host is contacted, instead of running on the names that matched. Unknown `--skip` names were ignored before; `init --skip` is unchanged

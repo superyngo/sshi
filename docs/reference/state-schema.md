@@ -21,6 +21,8 @@ This document describes the SQLite database architecture, schema migrations, tab
 
 When opening the database or saving TUI state, `sshi` ensures the parent directory hierarchy is created automatically (`std::fs::create_dir_all`).
 
+**Permissions** (Unix): the database holds full commands and their output, so `db::open` creates `sshi.db` as `0600` and sets an existing `sshi.db`, `-wal` or `-shm` that group or others can access to `0600`. If that fails, for example because another user owns the file, it logs a warning and continues.
+
 ---
 
 ## Connection and concurrency architecture

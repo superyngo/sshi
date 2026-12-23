@@ -121,6 +121,8 @@ pub fn open(override_dir: Option<&std::path::Path>) -> Result<Connection> {
             .with_context(|| format!("Failed to create {}", parent.display()))?;
     }
 
+    #[cfg(unix)]
+    create_private(&path);
     let conn = Connection::open(&path)
         .with_context(|| format!("Failed to open database {}", path.display()))?;
 
@@ -131,8 +133,50 @@ pub fn open(override_dir: Option<&std::path::Path>) -> Result<Connection> {
         "PRAGMA journal_mode=WAL;\nPRAGMA busy_timeout=5000;\nPRAGMA synchronous=NORMAL;",
     )?;
 
+    #[cfg(unix)]
+    restrict_to_owner(&path);
+
     migrate(&conn).with_context(|| format!("State database {}", path.display()))?;
     Ok(conn)
+}
+
+/// B106: create a missing database as `0600`, so it is never readable by
+/// others; SQLite gives `-wal` and `-shm` the same mode. An existing file must
+/// not be opened here: closing it would drop this process's SQLite locks.
+#[cfg(unix)]
+fn create_private(path: &std::path::Path) {
+    use std::os::unix::fs::OpenOptionsExt;
+    // Any failure shows up in `Connection::open`, which reports it.
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path);
+}
+
+/// B106: set an existing database and its side files to `0600` if group or
+/// others have any access. Failing to do so is only a warning.
+#[cfg(unix)]
+fn restrict_to_owner(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    // SQLite keeps the side files next to a symlink's target.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.clone().into_os_string();
+        file.push(suffix);
+        let Ok(meta) = std::fs::metadata(&file) else {
+            continue;
+        };
+        if meta.permissions().mode() & 0o077 != 0 {
+            let private = std::fs::Permissions::from_mode(0o600);
+            if let Err(e) = std::fs::set_permissions(&file, private) {
+                tracing::warn!(
+                    "Cannot make {} private: {e}",
+                    PathBuf::from(&file).display()
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +220,50 @@ fn migrate(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B106: the database holds commands and stderr, so only the owner may
+    /// read it: a new one, and an existing one with its side files.
+    #[cfg(unix)]
+    #[test]
+    fn open_makes_database_files_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["sshi.db", "sshi.db-wal", "sshi.db-shm"].map(|f| dir.path().join(f));
+        let modes = || {
+            files
+                .clone()
+                .map(|f| f.metadata().unwrap().permissions().mode() & 0o777)
+        };
+
+        let first = open(Some(dir.path())).unwrap();
+        assert_eq!(modes(), [0o600; 3], "new database");
+
+        for f in &files {
+            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let _second = open(Some(dir.path())).unwrap();
+        assert_eq!(modes(), [0o600; 3], "existing database");
+        drop(first);
+    }
+
+    /// B106: SQLite puts the side files next to a symlink's target.
+    #[cfg(unix)]
+    #[test]
+    fn open_makes_symlinked_database_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let real = tempfile::tempdir().unwrap();
+        let link = tempfile::tempdir().unwrap();
+        let target = real.path().join("shared.db");
+        std::fs::write(&target, "").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&target, link.path().join("sshi.db")).unwrap();
+
+        let _conn = open(Some(link.path())).unwrap();
+        for f in ["shared.db", "shared.db-wal", "shared.db-shm"] {
+            let mode = real.path().join(f).metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{f}");
+        }
+    }
 
     #[test]
     fn test_open_in_memory() {
