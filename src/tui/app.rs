@@ -617,7 +617,15 @@ impl App {
         };
 
         let (kind, index) = match target {
-            ListEditTarget::Host(i) => (EntryFormKind::Host, i),
+            // The list holds only the hosts the filter matches, so find this
+            // one in the full config by name (B108).
+            ListEditTarget::Host(i) => {
+                let name = &list_data.hosts[i].name;
+                match self.config.host.iter().position(|h| h.name == *name) {
+                    Some(i) => (EntryFormKind::Host, i),
+                    None => return,
+                }
+            }
             ListEditTarget::Check(i) => (EntryFormKind::Check, i),
             ListEditTarget::Sync(i) => (EntryFormKind::Sync, i),
         };
@@ -3190,7 +3198,16 @@ impl App {
         self.active_tab = tab;
     }
 
+    /// Call after every change to `config`: View reloads its data and shows the
+    /// probes that are enabled now (B108).
+    fn on_config_changed(&mut self) {
+        self.checkout_columns = DisplayColumns::from_config(&self.config);
+        self.db_stale = true;
+        self.view.dirty = true;
+    }
+
     fn save_config(&mut self) {
+        self.on_config_changed();
         // Consume the snapshot captured at the commit site. Re-capturing here
         // would be too late — `commit_entry_form` etc. already wiped viewports.
         let snap = self.config_tab.consume_pending_snapshot();
@@ -3525,6 +3542,7 @@ impl App {
             match crate::config::app::load(Some(&path)) {
                 Ok(Some(new_config)) => {
                     self.config = Arc::new(new_config);
+                    self.on_config_changed();
                     self.config_tab.reload(&self.config, Some(&path));
                     self.config_tab.reload_banner_until =
                         Some(Instant::now() + Duration::from_secs(2));
@@ -4935,6 +4953,68 @@ mod navbar_focus_tests {
             auth_sender: None,
         };
         App::from_context_with_state_path(&ctx, None, state_file_path)
+    }
+
+    fn test_host(name: &str, group: &str) -> Arc<crate::config::schema::HostEntry> {
+        let mut h = crate::config::schema::HostEntry::placeholder(name, name);
+        h.groups = vec![group.to_string()];
+        Arc::new(h)
+    }
+
+    /// B108: `e` on a filtered List row opens that row's host, not the host at
+    /// the same position in the full config; a host that is gone opens nothing.
+    #[test]
+    fn e_on_filtered_list_opens_the_rows_host() {
+        use crate::tui::tabs::config_tab::SidebarItem;
+        let mut app = minimal_app();
+        let mut cfg = (*app.config).clone();
+        cfg.host = vec![test_host("web1", "g1"), test_host("web2", "g2")];
+        app.config = Arc::new(cfg);
+        app.target_filter.mode = TargetFilterMode::Groups;
+        app.target_filter.groups = vec!["g2".to_string()];
+        app.view.op = ViewOperationKind::List;
+        app.refresh_view();
+        app.active_tab = TabId::View;
+        app.view.focus = ViewFocus::Result;
+        app.checkout_viewport.selected = 3; // title, header, separator, web2
+        let e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE);
+        app.handle_key(e).unwrap();
+        assert_eq!(app.active_tab, TabId::Config);
+        assert_eq!(
+            app.config_tab.items[app.config_tab.sidebar_vp.selected],
+            SidebarItem::Host(1)
+        );
+
+        app.config_tab.entry_form = None;
+        app.active_tab = TabId::View;
+        app.checkout_viewport.selected = 3;
+        Arc::make_mut(&mut app.config).host.pop();
+        app.handle_key(e).unwrap();
+        assert_eq!(
+            app.active_tab,
+            TabId::View,
+            "web2 is no longer in the config"
+        );
+    }
+
+    /// B108: View shows a host and a probe added to the config without a restart.
+    #[test]
+    fn saving_the_config_refreshes_the_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = minimal_app();
+        app.config_path = Some(dir.path().join("config.toml"));
+        app.active_tab = TabId::View;
+        app.refresh_view();
+        assert!(!app.view.dirty && app.checkout_snapshots.is_empty());
+
+        let cfg = Arc::make_mut(&mut app.config);
+        cfg.host.push(test_host("web3", "g"));
+        cfg.check[0].enabled = vec!["online".into(), "cpu_load".into()];
+        app.save_config();
+        assert!(app.view.dirty);
+        app.refresh_view();
+        assert_eq!(app.checkout_snapshots.len(), 1);
+        assert_eq!(app.checkout_columns.metrics, ["cpu_load"]);
     }
 
     /// B99: a report path that cannot be written stops the operation from starting.

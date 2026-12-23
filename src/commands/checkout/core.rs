@@ -38,9 +38,13 @@ pub struct DisplayColumns {
 
 impl DisplayColumns {
     pub(crate) fn from_context(ctx: &Context) -> Self {
+        Self::from_config(&ctx.config)
+    }
+
+    pub(crate) fn from_config(config: &crate::config::schema::AppConfig) -> Self {
         let mut metrics: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        for entry in &ctx.config.check {
+        for entry in &config.check {
             for m in &entry.enabled {
                 if seen.insert(m.clone()) && m != "online" {
                     metrics.push(m.clone());

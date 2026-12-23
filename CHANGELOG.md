@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-23
 
+- fix: open the right host from View and refresh it on config changes (B108): with a target filter, `e` in View → List could open another host's form; hosts and probes added in the Config tab or through `E` now show in View without a restart
+- docs: record the findings for B114 in `docs/plan/BACKLOG.md`
 - docs: file B120 (View → List hides checks and syncs when no host matches)
 - fix: keep the history database private to its owner (B106): on Unix, `sshi.db`, `-wal` and `-shm` are now `0600`; existing files are tightened the next time `sshi` opens them. Other accounts lose access to a database shared through `state_dir`
 - docs: record the root cause of B108 in `docs/plan/BACKLOG.md`

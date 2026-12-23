@@ -253,7 +253,8 @@ The View tab (`src/tui/tabs/view_tab.rs`) is a multi-mode inspection dashboard. 
    - **Navigation**: `↑` / `↓` / `j` / `k` move row selection; `PgUp` / `PgDn` / `Home` / `End` scroll viewport.
 2. **List (`ViewOperationKind::List`)**:
    - Displays configured inventory of hosts, checks, and syncs filtered by active target selection.
-   - **Jump to Config (`e`)**: Pressing `e` on a selected host row immediately switches to the Config tab and focuses that host's field table.
+   - **Jump to Config (`e`)**: Pressing `e` on a selected host row immediately switches to the Config tab and opens that host's edit form.
+   - View reloads its data and metric columns after every config change, including one made through the external editor (`App::on_config_changed`).
 3. **Log (`ViewOperationKind::Log`)**:
    - Queries and inspects historical execution records from `operation_log`.
    - **Filter Controls**:
