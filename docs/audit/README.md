@@ -6,7 +6,9 @@ Current behavior lives in [`../reference/`](../reference/README.md).
 
 ## In progress
 
-None.
+| Date | Document | Status |
+|---|---|---|
+| 2026-12-23 | [2026-12-23-code-audit.md](2026-12-23-code-audit.md) | In progress |
 
 ## Landed
 
