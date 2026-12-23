@@ -67,12 +67,13 @@ fn editor_from(var: impl Fn(&str) -> Option<String>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{editor_command, editor_from};
+    use super::editor_from;
 
     /// B74: an editor value with arguments runs through `sh -c`.
     #[cfg(unix)]
     #[test]
     fn editor_with_arguments_runs_through_sh() {
+        use super::editor_command;
         let path = std::path::Path::new("/tmp/my config.toml");
         let cmd = editor_command("code --wait", path);
         assert_eq!(cmd.get_program(), "sh");

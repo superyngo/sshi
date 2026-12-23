@@ -37,11 +37,21 @@ cargo fmt --check
 Every change merges into `main` only after `cargo test`, `cargo test --no-default-features`,
 `cargo clippy --all-targets`, `cargo clippy --all-targets --no-default-features`, and
 `cargo fmt --check` all pass with no warnings (CI, `.github/workflows/ci.yml`, enforces this with
-`RUSTFLAGS=-D warnings` on ubuntu and macos). To revert a regression, revert the merge commit on
+`RUSTFLAGS=-D warnings` on ubuntu, macos and windows). To revert a regression, revert the merge commit on
 `main` — the branch history is the rollback.
 
 CI also runs `cargo audit`, which fails on any known vulnerability in `Cargo.lock`, so a newly
 published advisory can fail an unrelated change. Unmaintained-crate notices do not fail it.
+
+## Release workflow
+
+`.github/workflows/release.yml` runs on a pushed `v*.*.*` tag. It resolves the tag to one commit, runs
+all of `ci.yml` on that commit (`cargo audit` included, so an open advisory blocks a release), builds
+every target from it, and publishes. A tag that does not match `version` in `Cargo.toml` stops the run.
+
+A manual run builds the tag or branch it is given and publishes nothing, unless `publish` is ticked;
+only a tag can be published. Use it on a branch to try a change on every release target:
+`gh workflow run release.yml -f version=<branch>`.
 
 ## Code Style Guidelines
 
