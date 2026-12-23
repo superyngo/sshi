@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-23
 
+- docs: record the root cause of B89 in `docs/plan/BACKLOG.md`
 - feat(config)!: remove propagate_deletes, which sync never acted on (B92): the setting is gone from `[settings]`, `[[sync]]`, the TUI Config tab and the docs; an old config that has it still loads, warns on stderr when it is `true`, and loses the key on the next save
 - test: keep unit tests off the real config and state directories (B85): the two tests that saved the developer's real `config.toml` and opened the real `sshi.db` use a temporary directory, and `util::app_dir` panics under `cfg!(test)` so a new one fails instead
 - docs: add the 2026-12-23 code audit ([docs/audit/2026-12-23-code-audit.md](docs/audit/2026-12-23-code-audit.md)) and file its findings as B85–B117 in `docs/plan/BACKLOG.md`; B92 records the decision to remove `propagate_deletes`
