@@ -21,6 +21,8 @@
 //! stable for the duration of a single edit (no reorder happens between
 //! `fields()` and `apply()` within one mutation).
 
+use std::num::NonZeroUsize;
+
 use crate::config::schema::{
     AppConfig, CheckEntry, ConflictStrategy, HostEntry, Settings, ShellType, SyncEntry,
 };
@@ -219,17 +221,17 @@ pub fn apply_settings(config: &mut AppConfig, key: &str, val: &str) -> Result<()
         }
         "max_concurrency" => {
             let trimmed = val.trim();
-            let v = trimmed.parse::<usize>().map_err(|_| {
+            let v = trimmed.parse::<NonZeroUsize>().map_err(|_| {
                 format!("Invalid max concurrency '{val}': expected a positive integer")
             })?;
-            s.max_concurrency = v;
+            s.max_concurrency = v.get();
         }
         "max_per_host_concurrency" => {
             let trimmed = val.trim();
-            let v = trimmed.parse::<usize>().map_err(|_| {
+            let v = trimmed.parse::<NonZeroUsize>().map_err(|_| {
                 format!("Invalid max per-host concurrency '{val}': expected a positive integer")
             })?;
-            s.max_per_host_concurrency = v;
+            s.max_per_host_concurrency = v.get();
         }
         "state_dir" => {
             s.state_dir = if val.is_empty() {
@@ -479,5 +481,14 @@ mod tests {
 
         assert!(apply_settings(&mut config, "max_per_host_concurrency", "3").is_ok());
         assert_eq!(config.settings.max_per_host_concurrency, 3);
+
+        // B102: 0 is refused and the old value stays.
+        for key in ["max_concurrency", "max_per_host_concurrency"] {
+            assert!(apply_settings(&mut config, key, "0").is_err(), "{key}");
+        }
+        assert_eq!(config.settings.max_concurrency, 8);
+        assert_eq!(config.settings.max_per_host_concurrency, 3);
+        assert!(apply_settings(&mut config, "max_concurrency", "1").is_ok());
+        assert!(apply_settings(&mut config, "max_per_host_concurrency", "1").is_ok());
     }
 }

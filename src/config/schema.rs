@@ -84,10 +84,13 @@ pub struct Settings {
     #[serde(default = "default_conflict_strategy")]
     pub conflict_strategy: ConflictStrategy,
 
-    #[serde(default = "default_concurrency")]
+    #[serde(default = "default_concurrency", deserialize_with = "at_least_one")]
     pub max_concurrency: usize,
 
-    #[serde(default = "default_per_host_concurrency")]
+    #[serde(
+        default = "default_per_host_concurrency",
+        deserialize_with = "at_least_one"
+    )]
     pub max_per_host_concurrency: usize,
 
     /// Hosts to skip during init (persisted across re-init)
@@ -118,6 +121,14 @@ impl Default for Settings {
             state_dir: None,
             default_output_format: None,
         }
+    }
+}
+
+/// B102: a concurrency limit of 0 would make every task wait forever.
+fn at_least_one<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    match usize::deserialize(d)? {
+        0 => Err(serde::de::Error::custom("must be at least 1")),
+        n => Ok(n),
     }
 }
 
@@ -260,6 +271,21 @@ mod tests {
         let toml_str = "max_per_host_concurrency = 8";
         let settings: Settings = toml::from_str(toml_str).unwrap();
         assert_eq!(settings.max_per_host_concurrency, 8);
+    }
+
+    /// B102: a limit of 0 would make every task wait forever.
+    #[test]
+    fn concurrency_limits_must_be_at_least_one() {
+        for key in ["max_concurrency", "max_per_host_concurrency"] {
+            let err = toml::from_str::<AppConfig>(&format!("[settings]\n{key} = 0\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("line 2") && err.contains("must be at least 1"),
+                "{err}"
+            );
+            assert!(toml::from_str::<AppConfig>(&format!("[settings]\n{key} = 1\n")).is_ok());
+        }
     }
 
     #[test]

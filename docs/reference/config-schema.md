@@ -30,8 +30,8 @@ The `[settings]` table contains global application settings. All fields are opti
 | `default_timeout` | `integer` (`u64`) | `30` | Default timeout in seconds for SSH commands and operations. Each connection step (DNS, connect, every authentication round-trip, SFTP open) gets its own limit; time at a credential prompt is not counted. For SFTP transfers it is an idle limit per step (no progress for this long), not a cap on the whole transfer. |
 | `data_retention_days` | `integer` (`u64`) | `90` | Number of days to retain historical snapshot and operation log data in SQLite. |
 | `conflict_strategy` | `string` (`"newest"` \| `"skip"`) | `"newest"` | Default conflict resolution strategy during file sync when contents differ. `newest` copies from the host with the latest mtime; a tie on the latest mtime with different contents is skipped as a conflict. `skip` skips every file whose contents differ. |
-| `max_concurrency` | `integer` (`usize`) | `10` | Global maximum number of concurrent operations across all hosts. |
-| `max_per_host_concurrency` | `integer` (`usize`) | `4` | Maximum number of concurrent operations permitted against a single host. |
+| `max_concurrency` | `integer` (`usize`) | `10` | Global maximum number of concurrent operations across all hosts. Must be at least 1; `0` is refused when the file is loaded and in the TUI. |
+| `max_per_host_concurrency` | `integer` (`usize`) | `4` | Maximum number of concurrent operations permitted against a single host. Must be at least 1, as above. |
 | `skipped_hosts` | `array of strings` (`Vec<String>`) | `[]` | List of host aliases to skip during `sshi init` host-key scanning and shell probing. Persisted across re-initialization runs. |
 | `state_dir` | `string` (`Option<PathBuf>`) | `None` | Custom path override for the state directory where SQLite database (`sshi.db`) is stored. Defaults to the platform state directory (see [state-schema.md](state-schema.md)). |
 | `default_output_format` | `string` (`Option<String>`) | `None` | Default format when `--out` is specified without an explicit file extension. Precedence: path extension > this setting > `"json"`. |
