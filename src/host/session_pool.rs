@@ -191,6 +191,8 @@ impl<V> LazyCache<V> {
 /// dropped mid-operation (B30).
 struct Reconnect {
     ssh_config: Arc<crate::config::ssh_config::ParsedSshConfig>,
+    /// `ssh_host` → its `[[host]].proxy_jump`.
+    jumps: HashMap<String, Option<String>>,
     cache: SharedPassphraseCache,
     auth_sender: Option<SshAuthSender>,
     timeout: Duration,
@@ -285,8 +287,29 @@ impl RusshSessionPool {
         let mut set = tokio::task::JoinSet::new();
 
         let cache = SharedPassphraseCache::default();
+        // B118: one connection per `ssh_host`. Hosts that share one but would
+        // reach it through different jump hosts are refused (B92).
+        let mut jumps: HashMap<String, Option<String>> = HashMap::new();
+        let mut conflicting = std::collections::BTreeSet::new();
         for host in hosts {
-            let alias = host.ssh_host.clone();
+            match jumps.entry(host.ssh_host.clone()) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(host.proxy_jump.clone());
+                }
+                std::collections::hash_map::Entry::Occupied(e) => {
+                    let jump = |o: &Option<String>| effective_jump(&host.ssh_host, o, &ssh_config);
+                    if jump(e.get()) != jump(&host.proxy_jump) {
+                        conflicting.insert(host.ssh_host.clone());
+                    }
+                }
+            }
+        }
+        for (alias, jump) in &jumps {
+            if conflicting.contains(alias) {
+                continue;
+            }
+            let alias = alias.clone();
+            let jump = jump.clone();
             let cache = cache.clone();
             let sem = sem.clone();
             let config = ssh_config.clone();
@@ -294,14 +317,28 @@ impl RusshSessionPool {
 
             set.spawn(async move {
                 let _permit = sem.acquire_owned().await.unwrap();
-                let result =
-                    connect_one(&alias, timeout, &cache, &config, auth_sender.as_ref()).await;
+                let result = connect_one(
+                    &alias,
+                    jump.as_deref(),
+                    timeout,
+                    &cache,
+                    &config,
+                    auth_sender.as_ref(),
+                )
+                .await;
                 (alias, result)
             });
         }
 
         let mut sessions: HashMap<String, Arc<Handle<SshHandler>>> = HashMap::new();
-        let mut failed: Vec<(String, String)> = Vec::new();
+        let mut failed: Vec<(String, String)> = conflicting
+            .into_iter()
+            .map(|alias| {
+                let error =
+                    format!("Hosts sharing ssh_host '{alias}' have different proxy_jump settings");
+                (alias, error)
+            })
+            .collect();
         let mut proxy_cancels: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
 
         while let Some(jh) = set.join_next().await {
@@ -333,6 +370,7 @@ impl RusshSessionPool {
             proxy_cancels: std::sync::Mutex::new(proxy_cancels),
             reconnect: Reconnect {
                 ssh_config,
+                jumps,
                 cache,
                 auth_sender,
                 timeout,
@@ -381,6 +419,7 @@ impl RusshSessionPool {
         tracing::warn!(host = host_alias, "SSH connection lost; reconnecting");
         let connected = connect_one(
             host_alias,
+            r.jumps.get(host_alias).and_then(|j| j.as_deref()),
             r.timeout,
             &r.cache,
             &r.ssh_config,
@@ -588,8 +627,10 @@ impl RusshSessionPool {
     pub async fn run_sftp_probe(&mut self, hosts: &[Arc<HostEntry>], timeout_secs: u64) {
         let timeout = Duration::from_secs(timeout_secs);
 
+        let mut seen = std::collections::HashSet::new();
         let tasks: Vec<_> = hosts
             .iter()
+            .filter(|host| seen.insert(host.ssh_host.as_str()))
             .filter_map(|host| {
                 self.sessions
                     .read()
@@ -672,15 +713,18 @@ impl RusshSessionPool {
 }
 
 /// Open and authenticate a single session to `alias`.
-/// Resolves the alias via the provided SshConfig and handles a single ProxyJump hop.
+/// Resolves the alias via the provided SshConfig and handles a single ProxyJump hop;
+/// `jump_override` is the host's `proxy_jump` setting.
 async fn connect_one(
     alias: &str,
+    jump_override: Option<&str>,
     timeout: Duration,
     cache: &SharedPassphraseCache,
     ssh_config: &crate::config::ssh_config::ParsedSshConfig,
     auth_sender: Option<&SshAuthSender>,
 ) -> Result<(Handle<SshHandler>, Option<tokio::sync::oneshot::Sender<()>>)> {
-    let resolved = crate::config::ssh_config::resolve_host_with_config(alias, ssh_config)?;
+    let mut resolved = crate::config::ssh_config::resolve_host_with_config(alias, ssh_config)?;
+    resolved.proxy_jump = effective_jump(alias, &jump_override.map(String::from), ssh_config);
     tracing::debug!(
         host = alias,
         target = %format!("{}@{}:{}", resolved.user, resolved.hostname, resolved.port),
@@ -690,9 +734,8 @@ async fn connect_one(
     );
 
     match &resolved.proxy_jump.clone() {
-        Some(proxy_alias) => {
-            let proxy_resolved =
-                crate::config::ssh_config::resolve_host_with_config(proxy_alias, ssh_config)?;
+        Some(jump) => {
+            let proxy_resolved = ssh_config.resolve_jump(jump);
             let (handle, cancel_tx) =
                 connect_via_proxy(&proxy_resolved, &resolved, timeout, cache, auth_sender).await?;
             Ok((handle, Some(cancel_tx)))
@@ -704,10 +747,94 @@ async fn connect_one(
     }
 }
 
-/// Resolve `host:port` off the runtime worker threads, bounded by `timeout`.
-async fn resolve_addr(host: &str, port: u16, timeout: Duration) -> Result<std::net::SocketAddr> {
+/// The jump host used to reach `alias`: its `[[host]].proxy_jump` if set,
+/// else ssh_config's `ProxyJump`. `none` means a direct connection.
+pub(crate) fn effective_jump(
+    alias: &str,
+    setting: &Option<String>,
+    ssh_config: &crate::config::ssh_config::ParsedSshConfig,
+) -> Option<String> {
+    match setting.as_deref().map(str::trim).filter(|j| !j.is_empty()) {
+        Some(j) => j
+            .split(',')
+            .next()
+            .filter(|j| !j.eq_ignore_ascii_case("none"))
+            .map(str::to_string),
+        None => ssh_config.query(alias).proxy_jump,
+    }
+}
+
+/// Records the server's host key; used by `init`, which adds keys on the
+/// user's say-so and so cannot verify them yet.
+struct CaptureKey(Arc<std::sync::Mutex<Option<String>>>);
+
+impl client::Handler for CaptureKey {
+    type Error = anyhow::Error;
+
+    async fn check_server_key(
+        &mut self,
+        server_key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        if let PublicKeyOrCertificate::PublicKey { key, .. } = server_key {
+            let line = key.to_openssh()?;
+            let fields: Vec<&str> = line.split_whitespace().take(2).collect();
+            *self.0.lock().unwrap() = Some(fields.join(" "));
+        }
+        Ok(true)
+    }
+}
+
+/// The `known_hosts` line for `target`, read through a tunnel over `proxy`
+/// (which is authenticated and host-key checked as usual). `ssh-keyscan`
+/// cannot reach a host behind a jump host (B105).
+pub(crate) async fn scan_key_via_jump(
+    proxy: &ResolvedHostConfig,
+    target: &ResolvedHostConfig,
+    timeout: Duration,
+    cache: &SharedPassphraseCache,
+) -> Result<String> {
+    let proxy_handle = connect_direct(proxy, timeout, cache, None)
+        .await
+        .with_context(|| format!("Failed to connect to proxy {}", proxy.alias))?;
+    let channel = tokio::time::timeout(
+        timeout,
+        proxy_handle.channel_open_direct_tcpip(
+            target.hostname.as_str(),
+            target.port as u32,
+            "127.0.0.1",
+            0u32,
+        ),
+    )
+    .await
+    .context("Proxy channel open timeout")?
+    .with_context(|| format!("Failed to reach {} via {}", target.alias, proxy.alias))?;
+
+    let key = Arc::new(std::sync::Mutex::new(None));
+    let _session = tokio::time::timeout(
+        timeout,
+        client::connect_stream(
+            Arc::new(client::Config::default()),
+            channel.into_stream(),
+            CaptureKey(Arc::clone(&key)),
+        ),
+    )
+    .await
+    .context("SSH-through-proxy connect timeout")?
+    .context("Failed to read the host key through the proxy")?;
+
+    let key = key.lock().unwrap().take().context("No host key received")?;
+    let name = match target.port {
+        22 => target.hostname.clone(),
+        port => format!("[{}]:{port}", target.hostname),
+    };
+    Ok(format!("{name} {key}"))
+}
+
+/// Open a TCP connection to `host:port`, trying every address DNS returns.
+/// DNS (off the runtime workers) and each attempt are bounded by `timeout`.
+async fn tcp_connect(host: &str, port: u16, timeout: Duration) -> Result<tokio::net::TcpStream> {
     let target = format!("{host}:{port}");
-    tokio::time::timeout(timeout, tokio::net::lookup_host(target.clone()))
+    let addrs = tokio::time::timeout(timeout, tokio::net::lookup_host(target.clone()))
         .await
         .map_err(|_| {
             anyhow::anyhow!(
@@ -715,9 +842,19 @@ async fn resolve_addr(host: &str, port: u16, timeout: Duration) -> Result<std::n
                 timeout.as_secs()
             )
         })?
-        .with_context(|| format!("Cannot resolve {target}"))?
-        .next()
-        .with_context(|| format!("No address resolved for {target}"))
+        .with_context(|| format!("Cannot resolve {target}"))?;
+
+    let mut last = None;
+    for addr in addrs {
+        match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => last = Some(anyhow::Error::from(e)),
+            Err(_) => last = Some(anyhow::anyhow!("SSH connect timeout")),
+        }
+    }
+    Err(last
+        .unwrap_or_else(|| anyhow::anyhow!("No address resolved"))
+        .context(format!("Failed to connect to {target}")))
 }
 
 /// Bound SFTP subsystem negotiation by `timeout`.
@@ -750,12 +887,15 @@ async fn connect_direct(
         port: config.port,
     };
 
-    let addr = resolve_addr(&config.hostname, config.port, timeout).await?;
+    let stream = tcp_connect(&config.hostname, config.port, timeout).await?;
 
-    let mut handle = tokio::time::timeout(timeout, client::connect(russh_config, addr, handler))
-        .await
-        .context("SSH connect timeout")?
-        .with_context(|| format!("Failed to connect to {}:{}", config.hostname, config.port))?;
+    let mut handle = tokio::time::timeout(
+        timeout,
+        client::connect_stream(russh_config, stream, handler),
+    )
+    .await
+    .context("SSH connect timeout")?
+    .with_context(|| format!("Failed to connect to {}:{}", config.hostname, config.port))?;
 
     authenticate(
         &mut handle,
@@ -913,6 +1053,45 @@ pub async fn exec_on_handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B92: the host's `proxy_jump` wins over ssh_config; `none` is direct.
+    #[test]
+    fn proxy_jump_setting_overrides_ssh_config() {
+        let config =
+            crate::config::ssh_config::parse_ssh_config_content("Host a\n ProxyJump from-file\n")
+                .unwrap();
+        let jump = |s: Option<&str>| effective_jump("a", &s.map(String::from), &config);
+        assert_eq!(jump(None).as_deref(), Some("from-file"));
+        assert_eq!(jump(Some("")).as_deref(), Some("from-file"));
+        assert_eq!(jump(Some("mine,next")).as_deref(), Some("mine"));
+        assert_eq!(jump(Some("none")), None);
+    }
+
+    /// B92, B118: one `ssh_host` through two jump hosts is refused.
+    #[tokio::test]
+    async fn shared_ssh_host_with_different_jumps_is_refused() {
+        let host = |name: &str, jump: &str| {
+            let mut h = HostEntry::placeholder(name, "shared.invalid");
+            h.proxy_jump = Some(jump.to_string());
+            Arc::new(h)
+        };
+        let pool = RusshSessionPool::setup(&[host("a", "x"), host("b", "y")], 1, 2, None)
+            .await
+            .unwrap();
+        let failed = pool.failed_hosts();
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].1.contains("different proxy_jump"), "{failed:?}");
+    }
+
+    /// B97: every address is tried (`localhost` is often `::1` first).
+    #[tokio::test]
+    async fn tcp_connect_tries_each_address() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tcp_connect("localhost", port, Duration::from_secs(5))
+            .await
+            .unwrap();
+    }
     use tokio::sync::Mutex;
 
     #[test]
@@ -1187,14 +1366,6 @@ mod tests {
     #[cfg(test)]
     mod b27_timeout_tests {
         use super::*;
-
-        #[tokio::test]
-        async fn resolve_addr_resolves_localhost() {
-            let a = resolve_addr("127.0.0.1", 22, Duration::from_secs(2))
-                .await
-                .unwrap();
-            assert_eq!(a.port(), 22);
-        }
 
         #[tokio::test]
         async fn silent_server_fails_within_timeout() {

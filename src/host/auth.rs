@@ -6,8 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use russh::client::Handle;
+use russh::client::{AuthResult, Handle};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
+use russh::MethodKind;
 use zeroize::Zeroize;
 
 use super::session_pool::SshHandler;
@@ -93,6 +94,18 @@ pub async fn authenticate(
         .context("Public key authentication error")?
         .flatten();
 
+    // Ask what the server accepts, so a password is only requested if it
+    // takes one (B97).
+    let password_offered = match net(timeout, handle.authenticate_none(user))
+        .await?
+        .context("Authentication failed")?
+    {
+        AuthResult::Success => return Ok(()),
+        AuthResult::Failure {
+            remaining_methods, ..
+        } => remaining_methods.contains(&MethodKind::Password),
+    };
+
     // Step 1: ssh-agent
     #[cfg(unix)]
     if try_agent(
@@ -132,7 +145,7 @@ pub async fn authenticate(
     }
 
     // Step 4: password fallback (only if IdentitiesOnly is not set)
-    if !identities_only {
+    if !identities_only && password_offered {
         let prompt = password_prompt(user, host_name);
         let password = {
             let _one_prompt_at_a_time = cache.lock().await;
@@ -166,10 +179,13 @@ async fn try_agent(
     timeout: Duration,
 ) -> Result<bool> {
     use russh::keys::agent::{client::AgentClient, AgentIdentity};
-    let Ok(mut agent) = AgentClient::connect_env().await else {
-        return Ok(false);
+    // A silent agent socket is skipped after `timeout` (B97).
+    let listing = async {
+        let mut agent = AgentClient::connect_env().await.ok()?;
+        let identities = agent.request_identities().await.ok()?;
+        Some((agent, identities))
     };
-    let Ok(identities) = agent.request_identities().await else {
+    let Ok(Some((mut agent, mut identities))) = tokio::time::timeout(timeout, listing).await else {
         return Ok(false);
     };
     let allowed: Vec<russh::keys::PublicKey> = identity_files
@@ -180,6 +196,15 @@ async fn try_agent(
             russh::keys::PublicKey::read_openssh_file(Path::new(&pub_path)).ok()
         })
         .collect();
+    // Keys named by `IdentityFile` go first: the server may stop after a few
+    // attempts (`MaxAuthTries`, B97).
+    identities.sort_by_key(|id| match id {
+        AgentIdentity::PublicKey { key, .. } => allowed
+            .iter()
+            .position(|a| a.key_data() == key.key_data())
+            .unwrap_or(allowed.len()),
+        _ => allowed.len(),
+    });
     for id in identities {
         let AgentIdentity::PublicKey { key, .. } = id else {
             continue;

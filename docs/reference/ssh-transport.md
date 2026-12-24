@@ -33,10 +33,10 @@ pub struct RusshSessionPool {
 ```
 
 - **Concurrent Connect**: Established during `RusshSessionPool::setup` using a `tokio::task::JoinSet` bounded by a connection semaphore. Unreachable hosts are captured in `failed` with their full error chain (`{:#}`) rather than aborting setup.
-- **Connect timeouts**: `timeout_secs` (`default_timeout` / `--timeout`) bounds every network step of a connection separately: DNS (`resolve_addr`, via `tokio::net::lookup_host` so a slow resolver never blocks a runtime worker), TCP connect + handshake, the ProxyJump tunnel open, each server round-trip of `authenticate` (not the time spent at a passphrase/password prompt), and SFTP subsystem negotiation (`open_sftp_bounded`, in both `run_sftp_probe` and `sftp_session`).
+- **Connect timeouts**: `timeout_secs` (`default_timeout` / `--timeout`) bounds every network step of a connection separately: DNS (`tcp_connect`, via `tokio::net::lookup_host` so a slow resolver never blocks a runtime worker), each TCP attempt (every address DNS returns is tried), the handshake, ssh-agent connect + key listing, the ProxyJump tunnel open, each server round-trip of `authenticate` (not the time spent at a passphrase/password prompt), and SFTP subsystem negotiation (`open_sftp_bounded`, in both `run_sftp_probe` and `sftp_session`).
 - **Multiplexing**: A single authenticated `russh::client::Handle` per host alias handles all subsequent operations. Multiple concurrent channels (command execution channels and SFTP subsystem sessions) are opened over this shared connection without additional TCP handshakes.
 - **Keepalive Policy**: Configured with `keepalive_interval: Some(Duration::from_secs(30))` and `inactivity_timeout: None` in `russh::client::Config`. This sends periodic keepalive packets to prevent NAT and firewall timeouts during idle intervals while leaving operation timeouts to per-call `tokio::time::timeout` wrappers.
-- **ProxyJump Support**: Supports single-hop jump hosts (`proxy_jump` directive). `connect_via_proxy` connects to the bastion host, opens a `direct-tcpip` tunnel channel via `channel_open_direct_tcpip`, spawns a background keepalive task holding the proxy handle, and establishes the target session via `client::connect_stream` over the channel stream.
+- **ProxyJump Support**: Supports single-hop jump hosts (`proxy_jump` directive). `connect_via_proxy` connects to the bastion host, opens a `direct-tcpip` tunnel channel via `channel_open_direct_tcpip`, spawns a background keepalive task holding the proxy handle, and establishes the target session via `client::connect_stream` over the channel stream. The host's `proxy_jump` setting wins over ssh_config (`effective_jump`). Connections are per `ssh_host`; hosts that share one with different jump hosts are all refused.
 - **Reconnect on a dropped connection**: every operation fetches its handle through `RusshSessionPool::handle`. If russh reports the connection closed (`Handle::is_closed`, e.g. the server or network dropped it mid-run), the pool reconnects that host once with the same ssh_config resolution, passphrase cache and auth bridge, drops the SFTP and rename channels opened on the old connection, and continues; the operation that was in flight when the drop happened still fails. A host whose reconnect fails keeps failing fast for the rest of the run. Reconnects are serialized.
 - **Graceful Shutdown**: On `shutdown()`, background proxy keepalive tasks are signaled via oneshot channels, and every active handle sends `Disconnect::ByApplication` before disconnection.
 
@@ -172,7 +172,7 @@ Authentication is orchestrated by `authenticate()` in `src/host/auth.rs`.
 
 For each connection, credentials are evaluated in the following sequence:
 
-1. **ssh-agent** (Unix): if `SSH_AUTH_SOCK` is set, each agent public key is offered via `handle.authenticate_publickey_with` with the agent as signer (`auth::try_agent`). With `IdentitiesOnly`, only agent keys whose key data matches a listed identity file's `.pub` are offered. Agent errors are non-fatal. The Windows agent pipe is not used.
+1. **ssh-agent** (Unix): if `SSH_AUTH_SOCK` is set, each agent public key is offered via `handle.authenticate_publickey_with` with the agent as signer (`auth::try_agent`). With `IdentitiesOnly`, only agent keys whose key data matches a listed identity file's `.pub` are offered. Agent errors are non-fatal. The Windows agent pipe is not used. Keys matching an `IdentityFile`'s `.pub` are offered first (`MaxAuthTries`), and a silent agent is skipped after the timeout.
 2. **Unencrypted Public Keys**: Iterates over all configured `identity_files` in order, attempting `russh::keys::load_secret_key(path, None)` and `handle.authenticate_publickey` (wrapped in `PrivateKeyWithHashAlg` with the server's `best_supported_rsa_hash`, so RSA keys sign with `rsa-sha2-*`). Unencrypted keys authenticate immediately without prompting.
    `identity_files` holds every `IdentityFile`, or the OpenSSH default keys when none is configured (see [config-schema.md](config-schema.md)).
 3. **Encrypted Public Keys with Passphrase**: Only for identity files that exist and are encrypted (`auth::is_encrypted_key`: OpenSSH-format key with a cipher, or legacy PEM/PKCS#8 encrypted header). Missing or unparsable files never trigger a prompt:
@@ -180,7 +180,7 @@ For each connection, credentials are evaluated in the following sequence:
    - If the key's passphrase is cached it is reused; otherwise the user is prompted **while the lock is held**, so hosts sharing a key are asked once and other hosts wait for that answer.
    - Only a passphrase that actually decrypts the key (`load_secret_key(path, Some(pp))`) is cached; a wrong one is not reused, so the next host needing the key asks again. An empty answer skips the key.
    - The unlocked key is then offered with `handle.authenticate_publickey`.
-4. **Password Fallback**: If all identity files fail and `IdentitiesOnly` is not enabled in SSH config (`!identities_only`), prompts the user with `<user>@<host> password: ` (also under the shared lock, so prompts never overlap; passwords are not cached) and calls `handle.authenticate_password`.
+4. **Password Fallback**: If all identity files fail and `IdentitiesOnly` is not enabled in SSH config (`!identities_only`), prompts the user with `<user>@<host> password: ` (also under the shared lock, so prompts never overlap; passwords are not cached) and calls `handle.authenticate_password`. The server is first asked (`none` request) which methods it accepts; without `password` there is no prompt.
 
 If all available methods are exhausted without success, authentication fails with `All authentication methods exhausted for user '<user>'`.
 
@@ -212,7 +212,7 @@ Remote shell detection (`src/host/shell.rs::detect_russh`) executes probe comman
 3. **POSIX Sh**: Runs `echo ok`. If exit status is successful, returns `ShellType::Sh`.
 4. **Fallback**: If all command attempts return errors, bails. If commands succeed without matching specific markers, defaults to `ShellType::Sh`.
 
-The detected `ShellType` controls temporary directory paths (`temp_dir`: `/tmp`, `$env:TEMP`, `%TEMP%`) and privilege elevation wrapping (`sudo_wrap`: `sudo <cmd>`, `Start-Process powershell -ArgumentList '-NoProfile','-EncodedCommand','<base64>' -Verb RunAs`, `runas /user:Administrator "<cmd>"`).
+The detected `ShellType` controls temporary directory paths (`temp_dir`: `/tmp`, `$env:TEMP`, `%TEMP%`) and privilege elevation wrapping (`sudo_wrap`: `sudo <cmd>`, or `sudo sh -c '<cmd>'` when the line holds several commands, `Start-Process powershell -ArgumentList '-NoProfile','-EncodedCommand','<base64>' -Verb RunAs`, `runas /user:Administrator "<cmd>"`).
 
 ## Remote Quoting
 
@@ -242,6 +242,6 @@ Every value interpolated into a remote command string — sync paths, `[[check]]
 | **Command Execution (`check`, `run`, `exec`)** | Pure-Rust (`russh`) | `src/host/session_pool.rs` | Channel session open, command exec, stdout/stderr/exit code capture |
 | **File Transfer (`sync`, `cp`)** | Pure-Rust (`russh-sftp`) | `src/host/sftp.rs` | SFTP subsystem session, directory creation, streaming file I/O |
 | **Shell Detection** | Pure-Rust (`russh`) | `src/host/shell.rs` | Remote probe execution via session channel |
-| **Host Key Discovery (`init`)** | System Subprocess (`ssh-keyscan`) | `src/commands/init/core.rs` | Executes `ssh-keyscan -p <port> <host>` to discover and append unhashed keys to `known_hosts` |
+| **Host Key Discovery (`init`)** | System Subprocess (`ssh-keyscan`); `russh` behind a jump host | `src/commands/init/core.rs` | Appends unhashed keys to `known_hosts`. A host behind a jump host is read through the tunnel (`scan_key_via_jump`); a jump host with no key yet is scanned and added first |
 | **SSH Key Generation (`init`)** | System Subprocess (`ssh-keygen`) | `src/commands/init/mod.rs` | Runs interactive `ssh-keygen -t ed25519` when no default private key is found |
 | **Public Key Deployment (`init`)** | System Subprocess (`ssh-copy-id`) | `src/commands/init/mod.rs` | Runs interactive `ssh-copy-id <host>` to install public keys on auth-failed hosts |

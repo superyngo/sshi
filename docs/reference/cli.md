@@ -245,7 +245,7 @@ Accepts `-a/--all`, `-g/--group`, `-h/--host`, `-s/--shell`, `--skip`, `--serial
 
 #### Arguments & Options
 - `COMMAND` (required): Shell command string to execute on remote hosts.
-- `-S, --sudo`: Execute the command with `sudo` (sh hosts). PowerShell and cmd hosts are refused with a per-host error (they count as failed hosts): Windows elevation (`Start-Process -Verb RunAs`, `runas`) cannot report the command's exit status or output. `--dry-run` previews the wrapped command per host.
+- `-S, --sudo`: Execute the command with `sudo` (sh hosts). PowerShell and cmd hosts are refused with a per-host error (they count as failed hosts): Windows elevation (`Start-Process -Verb RunAs`, `runas`) cannot report the command's exit status or output. `--dry-run` previews the wrapped command per host. A line with several commands (`;`, `&&`, `|`, `&`, newline) runs as `sudo sh -c '…'` so all of them are elevated; a single command stays `sudo <command>`, so command-specific sudoers rules still apply.
 - `--dry-run`: Preview the wrapped command string and targeted hosts without executing.
 - `-o, --out [PATH]`: Write structured **OperationReport** to `.json` or `.html`.
 - `-H, --help`: Print help.

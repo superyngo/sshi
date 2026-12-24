@@ -24,6 +24,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::config::ssh_config::ResolvedHostConfig;
+use crate::host::session_pool::{effective_jump, scan_key_via_jump};
 use anyhow::{Context as _, Result};
 
 use crate::commands::report::{HostStatus, ProgressSink};
@@ -92,12 +94,6 @@ pub(crate) fn run_interactive(program: &str, args: &[&str]) -> bool {
     }
 }
 
-/// Resolve SSH hostname and port for a host alias using ~/.ssh/config.
-async fn resolve_ssh_host_port(alias: &str) -> Result<(String, u16)> {
-    let resolved = crate::config::ssh_config::resolve_host(alias)?;
-    Ok((resolved.hostname, resolved.port))
-}
-
 /// Run ssh-keyscan for a single host and return the output lines (key entries).
 /// Returns Ok(output) on success, Err on failure or empty output.
 ///
@@ -106,15 +102,19 @@ async fn resolve_ssh_host_port(alias: &str) -> Result<(String, u16)> {
 /// equality. Hashed (`|1|`) entries written by `ssh-keyscan -H` are not matched
 /// by russh, so a host scanned with `-H` would still be reported as an unknown
 /// host key (notably non-standard-port hosts looked up as `[host]:port`).
-async fn keyscan_host(alias: &str, timeout_secs: u64) -> Result<String> {
-    let (hostname, port) = resolve_ssh_host_port(alias).await?;
+async fn keyscan_host(
+    alias: &str,
+    target: &ResolvedHostConfig,
+    timeout_secs: u64,
+) -> Result<String> {
+    let (hostname, port) = (&target.hostname, target.port);
 
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(timeout_secs),
         tokio::process::Command::new("ssh-keyscan")
             .arg("-p")
             .arg(port.to_string())
-            .arg(&hostname)
+            .arg(hostname)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .output(),
@@ -177,14 +177,46 @@ pub(crate) fn append_keys_to_known_hosts(home_dir: Option<PathBuf>, keys: &str) 
     Ok(())
 }
 
+/// The `proxy_jump` setting of the configured host that uses `alias`.
+pub(crate) fn jump_setting(hosts: &[Arc<HostEntry>], alias: &str) -> Option<String> {
+    hosts
+        .iter()
+        .find(|h| h.ssh_host == alias)
+        .and_then(|h| h.proxy_jump.clone())
+}
+
+/// A host `init` connects to before it is in the config, keeping the
+/// `proxy_jump` of an entry that already is (B92).
+pub(crate) fn init_host(hosts: &[Arc<HostEntry>], alias: &str) -> Arc<HostEntry> {
+    let mut entry = HostEntry::placeholder(alias, alias);
+    entry.proxy_jump = jump_setting(hosts, alias);
+    Arc::new(entry)
+}
+
+/// Whether `known_hosts` already has a key for `target`.
+fn is_known(target: &ResolvedHostConfig) -> bool {
+    dirs::home_dir().is_some_and(|home| {
+        russh::keys::known_hosts::known_host_keys_path(
+            &target.hostname,
+            target.port,
+            home.join(".ssh").join("known_hosts"),
+        )
+        .is_ok_and(|keys| !keys.is_empty())
+    })
+}
+
 /// Run ssh-keyscan for multiple hosts in parallel and append results to
 /// `~/.ssh/known_hosts`. Returns the list of host names that were
 /// successfully keyscanned.
 ///
 /// `progress` is notified per host so the CLI can stream `ok`/`error` lines
 /// in the same order as the legacy printer calls.
+///
+/// A host behind a jump host is read through it (B105); a jump host with no
+/// key yet is scanned and added first.
 pub(crate) async fn batch_keyscan_and_accept(
     hosts: &[(String, String)],
+    configured: &[Arc<HostEntry>],
     timeout_secs: u64,
     concurrency: usize,
     progress: Option<&dyn ProgressSink>,
@@ -192,12 +224,33 @@ pub(crate) async fn batch_keyscan_and_accept(
     let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(concurrency));
     let mut set = tokio::task::JoinSet::new();
 
+    let ssh_config = crate::config::ssh_config::load_ssh_config()?;
+    let cache = crate::host::auth::SharedPassphraseCache::default();
+    let timeout = std::time::Duration::from_secs(timeout_secs);
+    let mut jumps_scanned = std::collections::HashSet::new();
+
     for (name, _err) in hosts {
+        let target = ssh_config.query(name);
+        let setting = jump_setting(configured, name);
+        let jump =
+            effective_jump(name, &setting, &ssh_config).map(|spec| ssh_config.resolve_jump(&spec));
+        if let Some(jump) = &jump {
+            if !is_known(jump) && jumps_scanned.insert((jump.hostname.clone(), jump.port)) {
+                match keyscan_host(&jump.alias, jump, timeout_secs).await {
+                    Ok(keys) => append_keys_to_known_hosts(dirs::home_dir(), &keys)?,
+                    Err(e) => tracing::warn!("keyscan of jump host failed: {e}"),
+                }
+            }
+        }
         let sem = semaphore.clone();
         let alias = name.clone();
+        let cache = cache.clone();
         set.spawn(async move {
             let _permit = sem.acquire().await.unwrap();
-            let result = keyscan_host(&alias, timeout_secs).await;
+            let result = match &jump {
+                Some(jump) => scan_key_via_jump(jump, &target, timeout, &cache).await,
+                None => keyscan_host(&alias, &target, timeout_secs).await,
+            };
             (alias, result)
         });
     }

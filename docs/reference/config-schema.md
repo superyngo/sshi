@@ -62,7 +62,7 @@ Each `[[host]]` entry represents a managed remote host.
 | `ssh_host` | `string` | *(required)* | SSH hostname, IP address, or `~/.ssh/config` host alias used to connect. |
 | `shell` | `string` (`"sh"` \| `"powershell"` \| `"cmd"`) | *(required)* | Remote execution environment and shell type. Dictates metric probe command syntax, directory path formatting, and escaping. |
 | `groups` | `array of strings` | `[]` | List of group names the host belongs to (used for `--group` / `-g` filtering). |
-| `proxy_jump` | `string` (`Option<String>`) | `None` | Optional first-hop ProxyJump alias. `None` indicates a direct connection. |
+| `proxy_jump` | `string` (`Option<String>`) | `None` | Jump host, `[user@]host[:port]` (`host` is looked up in ssh_config). Wins over ssh_config's `ProxyJump`; `none` connects directly; unset follows ssh_config. Hosts sharing an `ssh_host` share one connection, so they must resolve to the same jump host, or all of them fail. |
 
 ### Example
 
@@ -197,6 +197,7 @@ SSH host aliases and connection parameters are parsed directly from `~/.ssh/conf
 ### Parser implementation
 
 - **Hand-rolled parser**: `sshi` uses a custom, self-contained parser (`load_ssh_config` → `parse_ssh_config_content_with_dir`) implemented in `src/config/ssh_config.rs`.
+- **Line syntax** (as `ssh`): an optional `=` after the keyword, `"…"` / `'…'` quoting, and `#` starting a comment at the start of an argument. `%h` and `%%` expand in `HostName`; `%h %n %r %p %u %d %%` in `IdentityFile`. `Include` takes several paths, and files included under a `Host` block apply only to hosts that block matches.
 - **No external parser crate**: The `ssh2-config` crate was removed to avoid a transitive C library dependency (`openssl-sys` via `git2`/`libgit2-sys`). No external SSH configuration parsing dependency is used.
 
 ### Supported directives
@@ -213,7 +214,7 @@ The parser matches directives case-insensitively and supports both space-delimit
 | `Port` | Remote SSH port number (`u16`). | `22` |
 | `IdentityFile` | Path to a private key. Supports `~` tilde expansion. Repeatable: every matching line is kept in file order, duplicates dropped. | The existing ones of `~/.ssh/id_ed25519`, `id_ecdsa`, `id_rsa` (`ssh_config::default_identity_files`) |
 | `IdentitiesOnly` | `yes` limits ssh-agent keys to those matching a listed `IdentityFile`'s `.pub` and disables the password fallback. | `no` |
-| `ProxyJump` | Jump host proxy alias. Comma-separated multi-hop chains are parsed to extract the first hop. | `None` (direct connection) |
+| `ProxyJump` | Jump host, `[user@]host[:port]` or `ssh://…`; `none` disables. Of a comma-separated chain only the first hop is used, and the jump host's own `ProxyJump` is not followed. | `None` (direct connection) |
 
 ### Parsing and inheritance rules
 
