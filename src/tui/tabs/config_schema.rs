@@ -325,20 +325,63 @@ pub fn fmt_vec(v: &[String]) -> String {
     if v.is_empty() {
         "(none)".to_string()
     } else {
-        format!("[{}]", v.join(", "))
+        let items: Vec<String> = v.iter().map(|s| quote_item(s)).collect();
+        format!("[{}]", items.join(", "))
     }
 }
 
+/// B107: quote an item that would not survive [`parse_bracket_list`] bare.
+fn quote_item(s: &str) -> String {
+    let bare = !s.is_empty()
+        && s != "(none)"
+        && s != "(unscoped)"
+        && !s.contains(',')
+        && !s.starts_with('"')
+        && s.trim() == s;
+    if bare {
+        s.to_string()
+    } else {
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+/// Inverse of [`fmt_vec`]: one outer bracket pair, comma-separated, items
+/// optionally quoted.
 pub fn parse_bracket_list(s: &str) -> Vec<String> {
-    let inner = s.trim_start_matches('[').trim_end_matches(']');
+    let inner = s
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(s);
     if inner.is_empty() || inner == "(none)" || inner == "(unscoped)" {
         return vec![];
     }
-    inner
-        .split(',')
-        .map(|item| item.trim().to_string())
-        .filter(|item| !item.is_empty())
-        .collect()
+    let mut out = Vec::new();
+    let mut chars = inner.chars().peekable();
+    loop {
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        let quoted = chars.next_if_eq(&'"').is_some();
+        let mut item = String::new();
+        if quoted {
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => item.extend(chars.next()),
+                    '"' => break,
+                    c => item.push(c),
+                }
+            }
+        }
+        let mut rest = String::new();
+        while let Some(c) = chars.next_if(|&c| c != ',') {
+            rest.push(c);
+        }
+        item.push_str(rest.trim());
+        if quoted || !item.is_empty() {
+            out.push(item);
+        }
+        if chars.next().is_none() {
+            return out;
+        }
+    }
 }
 
 fn strip_suffix(s: &str, c: char) -> &str {
@@ -349,6 +392,24 @@ fn strip_suffix(s: &str, c: char) -> &str {
 mod tests {
     use super::*;
     use crate::config::schema::CheckPath;
+
+    /// B107: list values survive the form's string form.
+    #[test]
+    fn list_values_round_trip() {
+        let items: Vec<String> = [
+            "/data/a,b",
+            "/x/[ab]",
+            "[y]",
+            " pad ",
+            "\"q\",\\",
+            "(none)",
+            "plain",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(parse_bracket_list(&fmt_vec(&items)), items);
+        assert_eq!(fmt_vec(&["a".into(), "b".into()]), "[a, b]");
+    }
 
     fn empty_host() -> HostEntry {
         HostEntry {

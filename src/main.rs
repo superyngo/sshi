@@ -133,7 +133,7 @@ async fn main() -> Result<()> {
     let tui_silent = false;
 
     #[cfg(feature = "tui")]
-    let _log_buffer = init_tracing(cli.verbose, tui_silent);
+    let log_buffer = init_tracing(cli.verbose, tui_silent);
     #[cfg(not(feature = "tui"))]
     init_tracing(cli.verbose, tui_silent);
 
@@ -144,7 +144,7 @@ async fn main() -> Result<()> {
         None => {
             #[cfg(feature = "tui")]
             {
-                return sshi::tui::entry::run_or_fallback(cli.verbose, cfg).await;
+                return sshi::tui::entry::run_or_fallback(cli.verbose, cfg, log_buffer).await;
             }
             #[cfg(not(feature = "tui"))]
             {

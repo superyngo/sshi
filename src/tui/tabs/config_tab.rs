@@ -217,7 +217,9 @@ pub struct ConfigTabState {
     pub sidebar_vp: Viewport,
     pub field_vp: Viewport,
     pub reload_banner_until: Option<Instant>,
-    pub config_mtime: Option<std::time::SystemTime>,
+    /// Config file text as last loaded or saved (`None`: no file). A save is
+    /// refused while the file on disk differs from it (B90).
+    pub disk_text: Option<String>,
     pub config_dirty: bool,
     pub editing_field: Option<InputField>,
     pub editing_field_index: usize,
@@ -296,8 +298,7 @@ impl ConfigTabState {
         let mut sidebar_vp = Viewport::new();
         sidebar_vp.set_dims(items.len(), 0);
 
-        let config_mtime =
-            config_path.and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        let disk_text = read_disk_text(config_path);
 
         Self {
             zone: ConfigZone::Sidebar,
@@ -306,7 +307,7 @@ impl ConfigTabState {
             sidebar_vp,
             field_vp: Viewport::new(),
             reload_banner_until: None,
-            config_mtime,
+            disk_text,
             config_dirty: false,
             editing_field: None,
             editing_field_index: 0,
@@ -517,8 +518,7 @@ impl ConfigTabState {
             .set_dims(new_len, self.sidebar_vp.visible_height);
         // field_vp dims depend on the (potentially new) selection; leave them
         // for restore_selection to recompute.
-        self.config_mtime =
-            config_path.and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        self.disk_text = read_disk_text(config_path);
         self.config_dirty = false;
         self.editing_field = None;
         self.entry_form = None;
@@ -2560,6 +2560,11 @@ pub fn entry_label_sync(config: &AppConfig, i: usize) -> String {
 
 // ── Utilities ────────────────────────────────────────────────────────────────
 
+/// Raw text of the config file, `None` when it cannot be read.
+pub fn read_disk_text(config_path: Option<&std::path::Path>) -> Option<String> {
+    std::fs::read_to_string(crate::config::app::resolve_path(Some(config_path?)).ok()?).ok()
+}
+
 /// What a key did in a list editor or picker. The entry-form and the
 /// direct-popup variants share one key map and one Esc rule (B46): `Esc`
 /// discards the pending changes, `s` saves (Enter too, in pickers).
@@ -2572,11 +2577,7 @@ enum EditorOutcome {
 }
 
 fn list_display(items: &[String]) -> String {
-    if items.is_empty() {
-        "(none)".to_string()
-    } else {
-        format!("[{}]", items.join(", "))
-    }
+    super::config_schema::fmt_vec(items)
 }
 
 /// The editable parts of a list editor (form `VecEditorState` or popup

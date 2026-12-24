@@ -6,7 +6,9 @@
 use std::io;
 
 use anyhow::Result;
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+};
 use crossterm::{execute, terminal};
 
 /// RAII guard that puts the terminal in alternate-screen + raw mode on
@@ -22,12 +24,15 @@ impl TerminalGuard {
             terminal::EnterAlternateScreen,
             EnableMouseCapture
         )?;
+        // Separate and best-effort: legacy Windows consoles reject it.
+        let _ = execute!(io::stdout(), EnableBracketedPaste);
         Ok(Self)
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
         let _ = execute!(
             io::stdout(),
             DisableMouseCapture,
@@ -43,6 +48,7 @@ impl Drop for TerminalGuard {
 pub fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
         let _ = execute!(
             io::stdout(),
             DisableMouseCapture,
