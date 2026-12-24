@@ -218,7 +218,7 @@ fn schema_version(conn: &Connection) -> Result<u32> {
 
 fn migrate(conn: &Connection) -> Result<()> {
     if schema_version(conn)? == CURRENT_VERSION {
-        return Ok(());
+        return ensure_indexes(conn);
     }
 
     // B121: take the write lock before reading the version again, so that only
@@ -245,6 +245,17 @@ fn migrate(conn: &Connection) -> Result<()> {
     tx.pragma_update(None, "user_version", CURRENT_VERSION)?;
     tx.commit()?;
 
+    ensure_indexes(conn)
+}
+
+/// Indexes that need no schema version: older builds work with or without them,
+/// so adding one must not make them refuse the database (B111).
+fn ensure_indexes(conn: &Connection) -> Result<()> {
+    // Retention deletes by age across all hosts.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_check_snapshots_time \
+         ON check_snapshots (collected_at);",
+    )?;
     Ok(())
 }
 
@@ -345,6 +356,27 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(version, CURRENT_VERSION);
+    }
+
+    /// B111: an existing database gets the index and keeps its version, and
+    /// retention uses it.
+    #[test]
+    fn current_database_gets_the_retention_index() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch("DROP INDEX idx_check_snapshots_time;")
+            .unwrap();
+        migrate(&conn).unwrap();
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN DELETE FROM check_snapshots \
+                 WHERE collected_at < (strftime('%s', 'now') - 1)",
+                [],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("idx_check_snapshots_time"), "{plan}");
+        assert_eq!(schema_version(&conn).unwrap(), CURRENT_VERSION);
     }
 
     /// B58: a DB migrated by a newer binary is refused and its version kept.

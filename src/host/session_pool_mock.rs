@@ -56,6 +56,10 @@ struct State {
     /// `(host, remote path prefix)` under which uploads fail.
     upload_errors_under: Vec<(String, String)>,
     closed: bool,
+    /// How long uploads of a remote path take.
+    upload_delays: HashMap<String, u64>,
+    uploading: usize,
+    peak_uploading: usize,
 }
 
 struct ExecResponse {
@@ -86,6 +90,9 @@ impl MockSessionPool {
                 interrupted: Vec::new(),
                 upload_errors_under: Vec::new(),
                 closed: false,
+                upload_delays: HashMap::new(),
+                uploading: 0,
+                peak_uploading: 0,
             }),
         }
     }
@@ -142,6 +149,21 @@ impl MockSessionPool {
             .push((host.to_string(), prefix.to_string()));
         drop(s);
         self
+    }
+
+    /// Uploads to `remote_path` take `ms` milliseconds.
+    pub fn with_upload_delay(self, remote_path: &str, ms: u64) -> Self {
+        self.state
+            .lock()
+            .unwrap()
+            .upload_delays
+            .insert(remote_path.to_string(), ms);
+        self
+    }
+
+    /// The most uploads that were ever in progress at once.
+    pub fn peak_uploading(&self) -> usize {
+        self.state.lock().unwrap().peak_uploading
     }
 
     pub fn is_closed(&self) -> bool {
@@ -273,6 +295,13 @@ impl SessionPool for MockSessionPool {
         attrs: UploadAttrs,
         _timeout_secs: u64,
     ) -> anyhow::Result<()> {
+        let delay = {
+            let mut s = self.state.lock().unwrap();
+            s.uploading += 1;
+            s.peak_uploading = s.peak_uploading.max(s.uploading);
+            s.upload_delays.get(remote_path).copied().unwrap_or(0)
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         let mut s = self.state.lock().unwrap();
         // Always record the call so tests can assert "upload was attempted"
         // even when the mock is configured to return an error.
@@ -282,6 +311,7 @@ impl SessionPool for MockSessionPool {
             local_path.to_path_buf(),
             remote_path.to_string(),
         ));
+        s.uploading -= 1;
         if let Some(err) = s
             .upload_errors
             .get(&(host.ssh_host.clone(), remote_path.to_string()))
@@ -380,6 +410,7 @@ mod tests {
                 stderr: String::new(),
                 exit_code: Some(0),
                 success: true,
+                truncated: false,
             },
         );
         let out = mock

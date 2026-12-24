@@ -1,5 +1,6 @@
 //! Orchestrate metric collection on remote hosts via shell probes.
 
+use crate::host::session_pool::{RemoteOutput, TRUNCATED_ERROR};
 use anyhow::Result;
 use serde_json::Value;
 
@@ -44,6 +45,7 @@ pub async fn collect_pooled(
             match sessions
                 .exec(&host.ssh_host, &batch_cmd, timeout_secs)
                 .await
+                .and_then(complete)
             {
                 Ok(output) if output.success => {
                     metrics_raw_stdout = output.stdout;
@@ -102,6 +104,7 @@ pub async fn collect_pooled(
             match sessions
                 .exec(&host.ssh_host, &batch_cmd, timeout_secs)
                 .await
+                .and_then(complete)
             {
                 Ok(output) => {
                     let parsed =
@@ -151,6 +154,12 @@ pub async fn collect_pooled(
     })
 }
 
+/// B111: a cut reply would be read as missing or wrong values.
+fn complete(output: RemoteOutput) -> Result<RemoteOutput> {
+    anyhow::ensure!(!output.truncated, TRUNCATED_ERROR);
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +177,40 @@ mod tests {
         assert_eq!(cr.succeeded, 0);
         assert_eq!(cr.failed, 0);
         assert!(cr.errors.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod truncation_tests {
+    use super::*;
+    use crate::host::session_pool_mock::MockSessionPool;
+    use std::sync::Arc;
+
+    /// B111: cut metric and path replies are errors, not values.
+    #[tokio::test]
+    async fn truncated_output_fails_every_check() {
+        let cut = RemoteOutput {
+            stdout: "x".to_string(),
+            stderr: String::new(),
+            exit_code: Some(0),
+            success: true,
+            truncated: true,
+        };
+        let mock = MockSessionPool::new(vec!["h".into()]).with_exec("h", "", cut);
+        let got = collect_pooled(
+            &HostEntry::placeholder("h", "h"),
+            &["cpu_arch".to_string()],
+            &[("/p".to_string(), "p".to_string())],
+            5,
+            Arc::new(mock),
+        )
+        .await
+        .unwrap();
+        assert_eq!((got.succeeded, got.failed), (0, 2));
+        assert!(
+            got.errors.iter().all(|e| e.contains("exceeded 10 MiB")),
+            "{:?}",
+            got.errors
+        );
     }
 }

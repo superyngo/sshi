@@ -58,7 +58,9 @@ Remote execution runs via `exec_on_handle` (`src/host/session_pool.rs`):
 2. Requests command execution via `channel.exec(true, cmd)` and closes stdin (`channel.eof()`).
 3. Loops over `channel.wait()`, collecting `ChannelMsg::Data` into `stdout`, `ChannelMsg::ExtendedData { ext: 1 }` into `stderr`, and `ChannelMsg::ExitStatus` into `exit_code`.
 4. At the timeout, or when a `CancelFlag` (`host/cancel.rs`) is set, it sends the `TERM` signal, waits up to 2 s for the command to end, closes the channel and fails with `Interrupted`, which carries the partial output. Closing the channel alone would leave the command running. `run` and `exec` pass the operation's flag through `exec_cancellable`.
-5. Returns `RemoteOutput { stdout, stderr, exit_code, success }` where `success` is `exit_code == Some(0)`.
+5. Returns `RemoteOutput { stdout, stderr, exit_code, success, truncated }` where `success` is `exit_code == Some(0)`.
+
+Each stream keeps its first 10 MiB (`OUTPUT_LIMIT`); the rest is read and dropped, the stream ends with `[sshi: output truncated at 10 MiB]` and `truncated` is set. `run` and `exec` show the marker. Output that `sshi` parses itself (sync metadata, directory listings, check metrics, the temp directory) is refused as an error when cut.
 
 ### Lazy SFTP Channel Caching
 
@@ -130,6 +132,8 @@ Permit acquisition in `ConcurrencyLimiter::acquire(host)` strictly follows this 
 
 Both permits are held inside an RAII `ConcurrencyPermit` guard and released on drop.
 
+`sync` copies up to `max_concurrency` files at once (`sync::distribute::Distribution`), each transfer taking permits as above. Decisions on one path run one after another, and results are reported in path order.
+
 ---
 
 ## SFTP Streaming Transfers
@@ -158,7 +162,7 @@ File operations in `src/host/sftp.rs` are built on `russh_sftp::client::SftpSess
 
 - **Remote Home Directory Detection**: `remote_home_dir` evaluates remote home paths by running shell-appropriate commands (`echo $HOME` for POSIX `Sh`, `Write-Output $env:USERPROFILE` for `PowerShell`, `echo %USERPROFILE%` for `Cmd`).
 - **Tilde Expansion**: `resolve_remote_path` resolves leading `~` or `~/` prefixes against the detected home directory.
-- **Recursive Directory Creation**: `mkdir_p_sftp` splits remote destination paths and creates parent directories recursively via `sftp.create_dir()`, ignoring existing directory errors.
+- **Recursive Directory Creation**: `mkdir_p_sftp` returns at once when the parent is already a directory; otherwise it creates each part with `sftp.create_dir()`. An existing directory is fine; any other failure is returned.
 
 ### SFTP Health Probe
 

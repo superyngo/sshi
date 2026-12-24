@@ -512,6 +512,14 @@ pub async fn download(
 /// returned instead of surfacing later as a confusing upload error.
 async fn mkdir_p_sftp(sftp: &SftpSession, path: &Path) -> Result<()> {
     let path_str = path.to_string_lossy();
+    // B111: usually it is already there; ask once before creating each part.
+    if sftp
+        .metadata(path_str.as_ref())
+        .await
+        .is_ok_and(|m| m.file_type().is_dir())
+    {
+        return Ok(());
+    }
     let parts: Vec<&str> = path_str.split('/').filter(|s| !s.is_empty()).collect();
 
     let mut current = if path_str.starts_with('/') {

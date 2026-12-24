@@ -22,7 +22,7 @@ pub(crate) struct CollectResult {
     pub(crate) failed: Vec<(String, String)>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct SyncDecision {
     pub(crate) path: String,
     pub(crate) source_host: String,

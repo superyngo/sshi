@@ -7,6 +7,7 @@ use tokio::sync::Semaphore;
 use crate::config::schema::{HostEntry, ShellType};
 use crate::host::quote::ps_in_cmd;
 use crate::host::session_pool::SessionPool;
+use crate::host::session_pool::TRUNCATED_ERROR;
 
 use super::super::Context;
 use super::types::{
@@ -146,6 +147,9 @@ pub(crate) async fn batch_collect_all_metadata(
                 let cmd = build_batch_metadata_cmd(chunk, host.shell);
                 let chunk_timeout = timeout.saturating_mul(chunk.len() as u64);
                 match sessions.exec(&host.ssh_host, &cmd, chunk_timeout).await {
+                    Ok(output) if output.truncated => {
+                        return (host.name.clone(), Err(TRUNCATED_ERROR.to_string()))
+                    }
                     Ok(output) if output.success => parsed.extend(parse_batch_metadata_output(
                         &output.stdout,
                         chunk,
@@ -239,6 +243,9 @@ pub(crate) async fn expand_directory_paths(
     let cmd = build_dir_expand_cmd(paths, recursive, source_host.shell);
     let output = sessions.exec(&source_host.ssh_host, &cmd, timeout).await?;
 
+    if output.truncated {
+        anyhow::bail!("{TRUNCATED_ERROR}");
+    }
     if !output.success {
         anyhow::bail!("{}", exec_failure(&output));
     }
@@ -607,6 +614,7 @@ mod tests {
             stderr: String::new(),
             exit_code: Some(0),
             success: true,
+            truncated: false,
         };
         let mock =
             Arc::new(MockSessionPool::new(vec!["h1".into()]).with_exec("h1", "---FILE:", ok));
@@ -622,5 +630,35 @@ mod tests {
         assert!(calls
             .iter()
             .all(|(_, cmd)| cmd.len() <= batch_cmd_budget(ShellType::Sh)));
+    }
+
+    /// B111: a cut listing or metadata reply fails instead of being parsed.
+    #[tokio::test]
+    async fn truncated_output_is_an_error() {
+        use crate::host::session_pool::RemoteOutput;
+        use crate::host::session_pool_mock::MockSessionPool;
+
+        let cut = RemoteOutput {
+            stdout: "/d/a\n".to_string(),
+            stderr: String::new(),
+            exit_code: Some(0),
+            success: true,
+            truncated: true,
+        };
+        let mock = Arc::new(MockSessionPool::new(vec!["h1".into()]).with_exec("h1", "", cut));
+        let sessions: Arc<dyn SessionPool> = mock;
+        let host = Arc::new(HostEntry::placeholder("h1", "h1"));
+        let paths = vec!["/d".to_string()];
+        let Err(err) = expand_directory_paths(&host, &paths, true, 5, &sessions).await else {
+            panic!("cut listing accepted");
+        };
+        assert_eq!(err.to_string(), "output exceeded 10 MiB");
+        let batch = batch_collect_all_metadata(&[host], &paths, 5, 1, &sessions)
+            .await
+            .unwrap();
+        assert_eq!(
+            batch.failed,
+            [("h1".to_string(), "output exceeded 10 MiB".to_string())]
+        );
     }
 }

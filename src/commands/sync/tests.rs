@@ -597,6 +597,7 @@ async fn failed_metadata_hosts_are_reported_not_dropped() {
         },
         exit_code: Some(code),
         success: code == 0,
+        truncated: false,
     };
     let pool: Arc<dyn SessionPool> = Arc::new(
         MockSessionPool::new(vec!["a".into(), "b".into(), "c".into()])

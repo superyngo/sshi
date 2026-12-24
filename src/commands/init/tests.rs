@@ -48,6 +48,7 @@ fn make_remote_output(stdout: &str) -> RemoteOutput {
         stderr: String::new(),
         exit_code: Some(0),
         success: true,
+        truncated: false,
     }
 }
 

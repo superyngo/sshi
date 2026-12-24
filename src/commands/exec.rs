@@ -421,6 +421,12 @@ async fn get_expanded_temp_dir_pooled(
 
     let output = sessions.exec(&host.ssh_host, &echo_cmd, timeout).await?;
 
+    if output.truncated {
+        bail!(
+            "Failed to get temp directory: {}",
+            crate::host::session_pool::TRUNCATED_ERROR
+        );
+    }
     if !output.success {
         bail!("Failed to get temp directory: {}", output.stderr.trim());
     }
