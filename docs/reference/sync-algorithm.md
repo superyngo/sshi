@@ -64,7 +64,9 @@ Directory expansion queries remote files using `build_dir_expand_cmd`:
     echo "---PATH:$orig";
     if [ -d "$p" ]; then
       echo "DIR";
-      find -L "$p" -maxdepth 1 -type f 2>/dev/null | sed "s|^$HOME/|~/|" | sort;
+      # nl holds one newline
+      { find -L "$p" -maxdepth 1 -type f ! -path "*$nl*" || echo '---ERR'; } 2>/dev/null | sed "s|^$HOME/|~/|" | sort;
+      if [ -n "$(find -L "$p" -maxdepth 1 -type f -path "*$nl*" 2>/dev/null)" ]; then echo '---NL'; fi;
     elif [ -e "$p" ]; then
       echo "FILE";
     else
@@ -73,6 +75,7 @@ Directory expansion queries remote files using `build_dir_expand_cmd`:
   done
   ```
   *(Note: For recursive entries, `-maxdepth 1` is omitted).*
+  Listed names are taken whole, outer spaces included, and leftover upload temp files (`.<name>.sshi-tmp.<pid>-<n>`) are dropped on every shell. A name containing a newline cannot be listed line by line: it is not synced and is reported as a `directory listing failed` error for that host.
   **Symlink behavior**: POSIX directory expansion uses `find -L`, which **follows symbolic links** during expansion.
 
 - **Windows PowerShell (`PowerShell`)**:

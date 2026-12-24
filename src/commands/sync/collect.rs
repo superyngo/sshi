@@ -12,7 +12,7 @@ use crate::host::session_pool::TRUNCATED_ERROR;
 use super::super::Context;
 use super::types::{
     BatchCollectResult, CollectResult, DirExpandResult, FileInfo, PathSourceMap, RecursiveEntry,
-    SingleFileResult,
+    SingleFileResult, Unlisted,
 };
 
 pub(crate) fn collect_sync_paths<'a>(
@@ -215,7 +215,7 @@ pub(crate) fn union_dir_expansions(
     let mut seen_per_dir: HashMap<String, HashSet<String>> = HashMap::new();
     for expansions in host_results {
         for (path, result) in expansions {
-            if let DirExpandResult::Directory(files) | DirExpandResult::Partial(files) = result {
+            if let DirExpandResult::Directory(files) | DirExpandResult::Partial(files, _) = result {
                 let entry = dirs.entry(path.clone()).or_default();
                 let seen = seen_per_dir.entry(path).or_default();
                 for f in files {
@@ -416,12 +416,13 @@ pub(crate) fn build_dir_expand_cmd(paths: &[String], recursive: bool, shell: She
             let expanded: Vec<String> = paths.iter().map(|p| sh_quote_path(p)).collect();
             let depth_flag = if recursive { "" } else { " -maxdepth 1" };
             format!(
-                "for p in {files}; do \
+                "nl='\n'; for p in {files}; do \
                    orig=$(echo \"$p\" | sed \"s|^$HOME/|~/|;s|^$HOME$|~|\"); \
                    echo \"---PATH:$orig\"; \
                    if [ -d \"$p\" ]; then \
                      echo \"DIR\"; \
-                     {{ find -L \"$p\"{depth} -type f || echo '---ERR'; }} 2>/dev/null | sed \"s|^$HOME/|~/|\" | sort; \
+                     {{ find -L \"$p\"{depth} -type f ! -path \"*$nl*\" || echo '---ERR'; }} 2>/dev/null | sed \"s|^$HOME/|~/|\" | sort; \
+                     if [ -n \"$(find -L \"$p\"{depth} -type f -path \"*$nl*\" 2>/dev/null)\" ]; then echo '---NL'; fi; \
                    elif [ -e \"$p\" ]; then \
                      echo \"FILE\"; \
                    else \
@@ -460,20 +461,17 @@ pub(crate) fn parse_dir_expand_output(
 ) -> HashMap<String, DirExpandResult> {
     let mut result = HashMap::new();
 
-    let blocks: Vec<&str> = output.split("---PATH:").collect();
-    let file_blocks = if blocks.len() > 1 {
-        &blocks[1..]
-    } else {
-        return result;
-    };
-
-    for (i, block) in file_blocks.iter().enumerate() {
-        if i >= paths.len() {
-            break;
+    // Blocks start at whole marker lines, so a file name cannot open one.
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    for line in output.lines() {
+        if line.starts_with("---PATH:") {
+            blocks.push(vec![line]);
+        } else if let Some(block) = blocks.last_mut() {
+            block.push(line);
         }
-        let original_path = &paths[i];
-        let lines: Vec<&str> = block.lines().collect();
+    }
 
+    for (lines, original_path) in blocks.iter().zip(paths) {
         if lines.len() < 2 {
             result.insert(original_path.clone(), DirExpandResult::Missing);
             continue;
@@ -482,18 +480,22 @@ pub(crate) fn parse_dir_expand_output(
         let type_marker = lines[1].trim();
         match type_marker {
             "DIR" => {
-                let files: Vec<String> = lines[2..]
-                    .iter()
-                    .map(|l| l.trim())
-                    .filter(|l| !l.is_empty())
-                    .map(|l| l.to_string())
-                    .collect();
-                let (errors, files): (Vec<_>, Vec<_>) =
-                    files.into_iter().partition(|f| f == "---ERR");
-                let listing = if errors.is_empty() {
+                // Names keep their outer spaces (B112).
+                let mut unread = Vec::new();
+                let mut files = Vec::new();
+                for line in &lines[2..] {
+                    match *line {
+                        "" => {}
+                        "---ERR" => unread.push(Unlisted::Unreadable),
+                        "---NL" => unread.push(Unlisted::Newline),
+                        name if is_upload_temp(name) => {}
+                        name => files.push(name.to_string()),
+                    }
+                }
+                let listing = if unread.is_empty() {
                     DirExpandResult::Directory(files)
                 } else {
-                    DirExpandResult::Partial(files)
+                    DirExpandResult::Partial(files, unread)
                 };
                 result.insert(original_path.clone(), listing);
             }
@@ -507,6 +509,12 @@ pub(crate) fn parse_dir_expand_output(
     }
 
     result
+}
+
+/// A leftover of an interrupted upload, never a file to copy (B112).
+fn is_upload_temp(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    crate::host::sftp::temp_file_pid(name).is_some()
 }
 
 fn to_tilde_path(path: &str) -> String {
@@ -660,5 +668,63 @@ mod tests {
             batch.failed,
             [("h1".to_string(), "output exceeded 10 MiB".to_string())]
         );
+    }
+
+    #[cfg(unix)]
+    fn list_with_sh(dir: &std::path::Path) -> DirExpandResult {
+        let paths = vec![dir.display().to_string()];
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(build_dir_expand_cmd(&paths, true, ShellType::Sh))
+            .env("HOME", "/nonexistent")
+            .output()
+            .unwrap();
+        let out = String::from_utf8(out.stdout).unwrap();
+        parse_dir_expand_output(&out, &paths)
+            .remove(&paths[0])
+            .unwrap()
+    }
+
+    /// B112: leftover upload temps are not listed; outer spaces survive.
+    #[cfg(unix)]
+    #[test]
+    fn listing_skips_temps_and_keeps_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "a ",
+            " b",
+            ".a.sshi-tmp.1-1",
+            ".a.sshi-tmp.9",
+            "x.sshi-tmp.1-1",
+        ] {
+            std::fs::write(dir.path().join(name), "1").unwrap();
+        }
+        let DirExpandResult::Directory(files) = list_with_sh(dir.path()) else {
+            panic!("not a complete listing");
+        };
+        let d = dir.path().display();
+        assert_eq!(
+            files,
+            [
+                format!("{d}/ b"),
+                format!("{d}/a "),
+                format!("{d}/x.sshi-tmp.1-1")
+            ]
+        );
+    }
+
+    /// B112: a name with a newline is reported, never split into two files.
+    #[cfg(unix)]
+    #[test]
+    fn listing_reports_names_with_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("s\nub")).unwrap();
+        for name in ["ok", "two\nlines", "s\nub/inner"] {
+            std::fs::write(dir.path().join(name), "1").unwrap();
+        }
+        let DirExpandResult::Partial(files, ..) = list_with_sh(dir.path()) else {
+            panic!("newline names not reported");
+        };
+        assert_eq!(files, [format!("{}/ok", dir.path().display())]);
     }
 }

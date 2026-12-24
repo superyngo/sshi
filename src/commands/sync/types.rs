@@ -44,12 +44,20 @@ impl SyncOutputStyle {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Unlisted {
+    /// The listing hit an error.
+    Unreadable,
+    /// A name with a newline, which the line-based listing cannot carry (B112).
+    Newline,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum DirExpandResult {
     File,
     Directory(Vec<String>),
-    /// A directory whose listing hit an error: the files found, not all of them.
-    Partial(Vec<String>),
+    /// A directory not listed in full: the files found, and why others are not.
+    Partial(Vec<String>, Vec<Unlisted>),
     Missing,
 }
 
