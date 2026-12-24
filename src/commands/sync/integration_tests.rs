@@ -507,6 +507,78 @@ async fn run_recursive_entries_without_source_unions_expansions() {
     assert_eq!(summary.files_synced, 2);
 }
 
+/// Sync one recursive file whose two copies are given as metadata blocks.
+async fn run_one_file(
+    ctx: &Context,
+    a: &str,
+    b: &str,
+    source: Option<&str>,
+) -> (SyncSummary, usize) {
+    let ok = |stdout: String| RemoteOutput {
+        stdout,
+        stderr: String::new(),
+        exit_code: Some(0),
+        success: true,
+        truncated: false,
+    };
+    let names = ["host-a".to_string(), "host-b".to_string()];
+    let mut mock = MockSessionPool::new(names.to_vec());
+    for (host, block) in [("host-a", a), ("host-b", b)] {
+        mock = mock
+            .with_exec(host, "---PATH:", ok("---PATH:~/f\nFILE\n".into()))
+            .with_exec(host, "---FILE:", ok(format!("---FILE:~/f\n{block}\n")));
+    }
+    let mock = Arc::new(mock);
+    let sessions: Arc<dyn SessionPool> = mock.clone();
+    let entry = crate::config::schema::SyncEntry {
+        name: Some("f".into()),
+        id: String::new(),
+        paths: vec!["~/f".into()],
+        recursive: true,
+        mode: None,
+        source: None,
+    };
+    let mut summary = SyncSummary::default();
+    run_recursive_entries(
+        ctx,
+        &[sh_host("host-a"), sh_host("host-b")],
+        &[(&entry, names.clone().into(), source)],
+        &ConcurrencyLimiter::new(10, 4, &names),
+        &sessions,
+        false,
+        true,
+        false,
+        &mut summary,
+        &mut Default::default(),
+    )
+    .await
+    .unwrap();
+    (summary, mock.uploads().len())
+}
+
+#[tokio::test]
+async fn recursive_entry_skips_a_file_its_source_lacks() {
+    let (summary, uploads) =
+        run_one_file(&build_ctx(), "MISSING", "200 1\nbbbb", Some("host-a")).await;
+    assert_eq!(uploads, 0);
+    assert_eq!(summary.files_skipped, 1);
+    assert_eq!(
+        summary.skip_reasons[0].reason,
+        "source 'host-a' does not have '~/f'"
+    );
+}
+
+#[tokio::test]
+async fn recursive_entry_honours_conflict_skip() {
+    let mut ctx = build_ctx();
+    let mut config = AppConfig::default();
+    config.settings.conflict_strategy = crate::config::schema::ConflictStrategy::Skip;
+    ctx.config = Arc::new(config);
+    let (summary, uploads) = run_one_file(&ctx, "100 1\naaaa", "200 1\nbbbb", None).await;
+    assert_eq!(uploads, 0);
+    assert_eq!(summary.files_skipped, 1);
+}
+
 /// `sync_inner` early-return: 2 hosts in config but NO paths/names supplied
 /// → "No sync paths resolved" branch (no SSH attempted).
 #[tokio::test]
