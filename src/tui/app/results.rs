@@ -84,6 +84,13 @@ impl App {
         };
 
         match report {
+            CommandReport::Check(r) if r.hosts.is_empty() => {
+                // `check_core` returns no hosts only when no entry applies.
+                lines.push(Line::from("No check entries matched."));
+                lines.push(Line::from(
+                    "Pick one in Entries, or add a [[check]] in the Config tab.",
+                ));
+            }
             CommandReport::Check(r) => {
                 let ok = r
                     .hosts

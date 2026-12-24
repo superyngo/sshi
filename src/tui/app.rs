@@ -4461,7 +4461,9 @@ mod navbar_focus_tests {
         app.handle_tui_event(TuiEvent::OperationFinished(report));
         let view = app.completed_view.as_ref().expect("view cached");
         assert!(view.title.contains("Results"));
-        assert!(!view.lines.is_empty());
+        // B122: an empty check report says why.
+        let text: String = view.lines.iter().map(ToString::to_string).collect();
+        assert!(text.contains("No check entries matched"), "{text}");
     }
 
     /// B50: the target count is memoized per (config, filter).
