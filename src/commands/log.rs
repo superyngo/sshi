@@ -97,7 +97,7 @@ pub async fn run(
         errors,
     )?;
     if rows.is_empty() {
-        println!("No log entries found.");
+        crate::outln!("No log entries found.");
         return Ok(());
     }
     for r in &rows {
@@ -111,7 +111,7 @@ pub async fn run(
         let note_str = r
             .note
             .as_deref()
-            .map(|n| format!(" — {}", n))
+            .map(|n| format!(" — {}", crate::util::sanitize(n)))
             .unwrap_or_default();
         let color = crate::output::printer::should_color();
         let status_icon = match (r.status.as_str(), color) {
@@ -123,15 +123,21 @@ pub async fn run(
             ("skipped", false) => "⊘",
             _ => "·",
         };
-        println!(
+        crate::outln!(
             "{} {} [{}] {} {}{}{}",
-            time, status_icon, r.host, r.command, r.action, duration, note_str
+            time,
+            status_icon,
+            r.host,
+            r.command,
+            crate::util::sanitize(&r.action),
+            duration,
+            note_str
         );
         if let Some(ref s) = r.stdout {
             let trimmed = s.trim();
             if !trimmed.is_empty() && r.note.is_none() {
-                let preview = crate::util::truncate(trimmed, 72);
-                println!("     ↳ {preview}");
+                let preview = crate::util::sanitize(&crate::util::truncate(trimmed, 72));
+                crate::outln!("     ↳ {preview}");
             }
         }
     }

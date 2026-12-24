@@ -26,7 +26,7 @@ type HostCheckConfig = (Vec<String>, Vec<(String, String)>);
 /// Pure command core: resolves targets, dispatches per-host metric collection,
 /// writes snapshot rows to the DB, and returns a typed `CheckReport`.
 ///
-/// No `println!`, no `output::printer` calls — those belong to the CLI
+/// No `crate::outln!`, no `output::printer` calls — those belong to the CLI
 /// wrapper. Per-host events are surfaced via the optional `ProgressSink`
 /// callbacks (called for both unreachable hosts from `SshPool::setup`
 /// and reachable hosts after their `collect_pooled` future resolves).
@@ -290,7 +290,9 @@ pub async fn check_core(
     }
 
     pool.shutdown().await;
-    retention::cleanup(&ctx.db, ctx.config.settings.data_retention_days).await?;
+    if let Err(e) = retention::cleanup(&ctx.db, ctx.config.settings.data_retention_days).await {
+        tracing::warn!(error = %e, "failed to remove old records");
+    }
 
     Ok(CheckReport {
         executed_at,
@@ -335,7 +337,7 @@ pub async fn run(
         build_host_check_configs(ctx, &hosts, names).is_empty()
     };
     if host_configs_empty_hint {
-        println!("No check entries matched the current filter. Add [[check]] to config.toml.");
+        crate::outln!("No check entries matched the current filter. Add [[check]] to config.toml.");
         return Ok(HostOutcome::default());
     }
 

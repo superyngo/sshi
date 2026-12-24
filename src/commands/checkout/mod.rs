@@ -1,6 +1,6 @@
 //! View cached host metrics from the database (checkout / dashboard).
 //!
-//! This is the CLI wrapper: it owns the `println!` narration, the
+//! This is the CLI wrapper: it owns the `crate::outln!` narration, the
 //! `print_table_report` rendering, and the `--out` report writing. The
 //! non-interactive DB read + typed report construction live in
 //! [`core::checkout_core`]. Existing TUI imports of `DisplayColumns`,
@@ -38,7 +38,7 @@ pub async fn run(
     };
 
     if combined_view {
-        println!("(combined view — each metric shows its most recent recorded value)");
+        crate::outln!("(combined view — each metric shows its most recent recorded value)");
     }
     print_table_report(&report.hosts, &columns);
 
@@ -55,7 +55,7 @@ pub async fn run(
             "checkout",
             ctx.config.settings.default_output_format.as_deref(),
         )?;
-        println!("Report written to {}", path);
+        crate::outln!("Report written to {}", path);
     }
 
     Ok(())
@@ -339,8 +339,8 @@ fn print_table_report(snapshots: &[HostSnapshot], columns: &DisplayColumns) {
         header.push_str(&format!(" {:<width$}", metric_header(metric), width = w));
     }
     header.push_str(" Last Seen");
-    println!("{}", header);
-    println!("{}", "-".repeat(header.len().max(78)));
+    crate::outln!("{}", header);
+    crate::outln!("{}", "-".repeat(header.len().max(78)));
 
     let color = crate::output::printer::should_color();
     for snap in snapshots {
@@ -368,7 +368,7 @@ fn print_table_report(snapshots: &[HostSnapshot], columns: &DisplayColumns) {
             }
         }
         line.push_str(&format!(" {}", last_seen));
-        println!("{}", line);
+        crate::outln!("{}", line);
     }
 }
 

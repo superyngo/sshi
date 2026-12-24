@@ -1,7 +1,7 @@
 //! Initialize sshi: generate config, test connectivity, populate known_hosts.
 //!
 //! This is the CLI wrapper: it owns the interactive `stdin` prompts and the
-//! `println!`/`printer::*` narration. The non-interactive core helpers live
+//! `crate::outln!`/`printer::*` narration. The non-interactive core helpers live
 //! in [`core`]: [`core::init_core`] runs the post-prompt detect-and-persist
 //! phase; [`core::batch_keyscan_and_accept`], [`core::partition_*`], and
 //! friends are the work units the wrapper invokes between prompts.
@@ -55,11 +55,11 @@ fn prompt_yes_no(question: &str) -> Result<bool> {
 /// questions in the original byte-order, drives the non-interactive
 /// [`core`] helpers between prompts, and prints the post-run summary.
 pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> {
-    println!("Scanning ~/.ssh/config...");
+    crate::outln!("Scanning ~/.ssh/config...");
     let ssh_hosts = ssh_config::parse_ssh_config()?;
 
     if ssh_hosts.is_empty() {
-        println!("No hosts found in ~/.ssh/config");
+        crate::outln!("No hosts found in ~/.ssh/config");
         return Ok(());
     }
 
@@ -76,16 +76,16 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
         stale_host_names = core::stale_hosts(&ctx.config, &ssh_hosts);
 
         if !stale_host_names.is_empty() {
-            println!(
+            crate::outln!(
                 "\nFound {} host(s) no longer in ~/.ssh/config:",
                 stale_host_names.len()
             );
             for name in &stale_host_names {
-                println!("  - {}", name);
+                crate::outln!("  - {}", name);
             }
 
             if dry_run {
-                println!(
+                crate::outln!(
                     "[dry-run] Would remove {} stale host(s).",
                     stale_host_names.len()
                 );
@@ -96,7 +96,7 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
                 );
                 if prompt_yes_no(&q)? {
                     plan.remove_stale_hosts = true;
-                    println!("Removed {} stale host(s).", stale_host_names.len());
+                    crate::outln!("Removed {} stale host(s).", stale_host_names.len());
                 }
             }
         }
@@ -118,20 +118,20 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
 
     if detect_hosts.is_empty() {
         if skip.is_empty() {
-            println!("No new hosts to detect.");
+            crate::outln!("No new hosts to detect.");
         }
 
         if !skip.is_empty() {
             summary.print();
 
             if dry_run {
-                println!("\n[dry-run] No changes written.");
+                crate::outln!("\n[dry-run] No changes written.");
                 return Ok(());
             }
 
             let path = persist_init_result(ctx, &[], &plan, &stale_host_names)?;
             if let Some(p) = &path {
-                println!("\nConfig saved to {}", p.display());
+                crate::outln!("\nConfig saved to {}", p.display());
             }
             return Ok(());
         }
@@ -139,13 +139,13 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
         if plan.remove_stale_hosts {
             let path = persist_init_result(ctx, &[], &plan, &stale_host_names)?;
             if let Some(p) = &path {
-                println!("\nConfig saved to {}", p.display());
+                crate::outln!("\nConfig saved to {}", p.display());
             }
         }
         return Ok(());
     }
 
-    println!(
+    crate::outln!(
         "Found {} host(s). Detecting shell types...",
         detect_hosts.len()
     );
@@ -179,12 +179,12 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
                 summary.add_skip();
             }
         } else {
-            println!(
+            crate::outln!(
                 "\n{} host(s) have unknown SSH host keys:",
                 host_key_failures.len()
             );
             for (name, _err) in &host_key_failures {
-                println!("  - {}", name);
+                crate::outln!("  - {}", name);
             }
             print!("Add to known_hosts and retry? [y/N]: ");
             std::io::Write::flush(&mut std::io::stdout())?;
@@ -213,7 +213,7 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
                         .map(|name| Arc::new(HostEntry::placeholder(name, name)))
                         .collect();
 
-                    println!("\nRetrying {} host(s)...", accepted.len());
+                    crate::outln!("\nRetrying {} host(s)...", accepted.len());
                     progress.start_host_check(retry_entries.len());
                     let rp = RusshSessionPool::setup(
                         &retry_entries,
@@ -250,12 +250,12 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
                 summary.add_skip();
             }
         } else {
-            println!(
+            crate::outln!(
                 "\n{} host(s) could not authenticate with an SSH key:",
                 auth_failures.len()
             );
             for (name, _err) in &auth_failures {
-                println!("  - {}", name);
+                crate::outln!("  - {}", name);
             }
 
             let have_default_key = default_ssh_key_exists();
@@ -266,7 +266,7 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
             if generate_key {
                 have_key = run_interactive("ssh-keygen", &["-t", "ed25519"]);
                 if !have_key {
-                    println!("ssh-keygen did not produce a key; skipping ssh-copy-id.");
+                    crate::outln!("ssh-keygen did not produce a key; skipping ssh-copy-id.");
                 }
             }
 
@@ -300,7 +300,7 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
                     .map(|name| Arc::new(HostEntry::placeholder(name, name)))
                     .collect();
 
-                println!("\nRetrying {} host(s)...", copied.len());
+                crate::outln!("\nRetrying {} host(s)...", copied.len());
                 progress.start_host_check(retry_entries.len());
                 let rp =
                     RusshSessionPool::setup(&retry_entries, ctx.timeout, ctx.concurrency(), None)
@@ -351,17 +351,17 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
     summary.print();
 
     if dry_run {
-        println!("\n[dry-run] No changes written.");
+        crate::outln!("\n[dry-run] No changes written.");
         return Ok(());
     }
 
     if report.new_hosts.is_empty() && skip.is_empty() && !plan.remove_stale_hosts {
-        println!("No new hosts to add.");
+        crate::outln!("No new hosts to add.");
         return Ok(());
     }
 
     if let Some(path) = &report.persisted_path {
-        println!("\nConfig saved to {}", path.display());
+        crate::outln!("\nConfig saved to {}", path.display());
     }
 
     Ok(())

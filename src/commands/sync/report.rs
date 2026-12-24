@@ -17,10 +17,14 @@ pub(crate) fn build_sync_report(
 
     let mut host_errors: HashMap<String, Vec<String>> = HashMap::new();
     for err in &summary.errors {
+        let message = match &err.path {
+            Some(path) => format!("{path}: {}", err.message),
+            None => err.message.clone(),
+        };
         host_errors
             .entry(err.host.clone())
             .or_default()
-            .push(err.message.clone());
+            .push(message);
     }
 
     let hosts: Vec<SyncHostResult> = host_names
@@ -54,6 +58,12 @@ pub(crate) fn build_sync_report(
                 files_skipped: skipped,
                 synced_paths,
                 skipped_paths,
+                planned_paths: summary
+                    .planned
+                    .iter()
+                    .filter(|(h, _)| h == name)
+                    .map(|(_, p)| p.clone())
+                    .collect(),
                 errors,
             }
         })

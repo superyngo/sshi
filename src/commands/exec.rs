@@ -73,6 +73,18 @@ pub async fn exec_core(
         if let Some(p) = progress {
             p.host_completed(&name, HostStatus::Unreachable, &detail, 0);
         }
+        crate::commands::report::record_operation_log(
+            &ctx.db,
+            chrono::Utc::now().timestamp(),
+            "exec",
+            &name,
+            script,
+            HostStatus::Unreachable,
+            0,
+            Some(&detail),
+            None,
+        )
+        .await;
         host_results.push(ExecHostResult {
             host: name.clone(),
             status: HostStatus::Unreachable,
@@ -218,8 +230,8 @@ pub async fn run(
             bail!("Script not found: {}", script);
         }
         let compatible_shell = script_extension_to_shell(&script_path);
-        println!("[dry-run] Script: {}", script);
-        println!("[dry-run] Compatible shell: {:?}", compatible_shell);
+        crate::outln!("[dry-run] Script: {}", script);
+        crate::outln!("[dry-run] Compatible shell: {:?}", compatible_shell);
         let hosts = ctx.resolve_hosts()?;
         for host in &hosts {
             let compat = compatible_shell.is_none_or(|s| s == host.shell);

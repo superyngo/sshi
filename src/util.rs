@@ -169,9 +169,31 @@ pub fn truncate(s: &str, max: usize) -> String {
     out
 }
 
+/// Remote text made safe to print: control characters other than tab and line
+/// break are shown as `\x1b`-style escapes, so output cannot drive the
+/// terminal (B103).
+pub fn sanitize(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\t' | '\n' => out.push(c),
+            '\r' if chars.peek() == Some(&'\n') => {}
+            c if c.is_control() => out.extend(c.escape_default()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_escapes_terminal_controls() {
+        assert_eq!(sanitize("a\x1b[2K\r\n\tb\r"), "a\\u{1b}[2K\n\tb\\r");
+    }
 
     #[test]
     fn app_dir_prefers_absolute_xdg_then_platform_default() {

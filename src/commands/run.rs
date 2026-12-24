@@ -20,7 +20,7 @@ use super::Context;
 /// Pure command core: resolves targets, spawns per-host `run` tasks, writes
 /// to the operation log, and returns a typed `RunReport`.
 ///
-/// No `println!`, no `output::printer` calls — those belong to the CLI
+/// No `crate::outln!`, no `output::printer` calls — those belong to the CLI
 /// wrapper. Per-host events are surfaced via the optional `ProgressSink`.
 pub async fn run_core(
     ctx: &Context,
@@ -49,6 +49,18 @@ pub async fn run_core(
         if let Some(p) = progress {
             p.host_completed(&name, HostStatus::Unreachable, &detail, 0);
         }
+        crate::commands::report::record_operation_log(
+            &ctx.db,
+            chrono::Utc::now().timestamp(),
+            "run",
+            &name,
+            command,
+            HostStatus::Unreachable,
+            0,
+            Some(&detail),
+            None,
+        )
+        .await;
         host_results.push(RunHostResult {
             host: name.clone(),
             status: HostStatus::Unreachable,
@@ -219,7 +231,7 @@ pub async fn run(
 ) -> Result<HostOutcome> {
     ctx.ensure_report_path(output)?;
     if dry_run {
-        println!("[dry-run] Command: {}", command);
+        crate::outln!("[dry-run] Command: {}", command);
         let hosts = ctx.resolve_hosts()?;
         for host in &hosts {
             // Preview the command as each host's shell would receive it (B31).

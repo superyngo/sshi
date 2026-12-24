@@ -62,6 +62,18 @@ pub async fn cp_core(
         if let Some(p) = progress {
             p.host_completed(&name, HostStatus::Unreachable, &detail, 0);
         }
+        crate::commands::report::record_operation_log(
+            &ctx.db,
+            chrono::Utc::now().timestamp(),
+            "cp",
+            &name,
+            &format!("cp {} -> {}", local, remote_base),
+            HostStatus::Unreachable,
+            0,
+            Some(&detail),
+            None,
+        )
+        .await;
         host_results.push(CpHostResult {
             host: name.clone(),
             status: HostStatus::Unreachable,
@@ -77,6 +89,18 @@ pub async fn cp_core(
         if let Some(p) = progress {
             p.host_completed(&name, HostStatus::Error, &detail, 0);
         }
+        crate::commands::report::record_operation_log(
+            &ctx.db,
+            chrono::Utc::now().timestamp(),
+            "cp",
+            &name,
+            &format!("cp {} -> {}", local, remote_base),
+            HostStatus::Error,
+            0,
+            Some(&detail),
+            None,
+        )
+        .await;
         host_results.push(CpHostResult {
             host: name.clone(),
             status: HostStatus::Error,
@@ -141,7 +165,8 @@ pub async fn cp_core(
             )
         } else {
             (
-                HostStatus::Partial,
+                // A partial copy is a failed one: exit 3 or 4.
+                HostStatus::Error,
                 format!(
                     "{} of {} file(s) copied; {} failed ({:.1}s) — {}",
                     copied,
@@ -232,13 +257,14 @@ pub async fn run(
     if dry_run {
         let transfers = plan_transfers(local, remote)?;
         let remote_base = remote.unwrap_or("~");
-        println!(
+        crate::outln!(
             "[dry-run] local: {}  →  remote base: {}",
-            local, remote_base
+            local,
+            remote_base
         );
-        println!("[dry-run] {} file(s) per host:", transfers.len());
+        crate::outln!("[dry-run] {} file(s) per host:", transfers.len());
         for t in &transfers {
-            println!("  {} → {}", t.local.display(), t.remote);
+            crate::outln!("  {} → {}", t.local.display(), t.remote);
         }
         let hosts = ctx.resolve_hosts()?;
         for host in &hosts {
@@ -281,10 +307,21 @@ fn plan_transfers(local: &str, remote: Option<&str>) -> Result<Vec<Transfer>> {
     let matches = expand_glob(local)?;
     let multi = matches.len() > 1;
     let base = remote.unwrap_or("~");
-    let rename_target = !multi && remote.map(|r| !r.ends_with('/')).unwrap_or(false);
+    // A wildcard always copies into the remote directory, however many match.
+    let wildcard = Path::new(local)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.contains(['*', '?']));
+    let rename_target = !multi && !wildcard && remote.map(|r| !r.ends_with('/')).unwrap_or(false);
 
     let mut transfers = Vec::new();
-    for m in matches {
+    for mut m in matches {
+        // `dir/..` has no name of its own; a `..` left in the remote path
+        // would climb out of the target directory.
+        if m.components().next_back() == Some(std::path::Component::ParentDir) {
+            m = std::fs::canonicalize(&m)
+                .map_err(|e| anyhow::anyhow!("Cannot resolve {}: {}", m.display(), e))?;
+        }
         let meta = std::fs::metadata(&m)
             .map_err(|e| anyhow::anyhow!("Cannot stat {}: {}", m.display(), e))?;
         if meta.is_dir() {
@@ -454,6 +491,20 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_and_parent_paths_stay_inside_the_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("up/sub")).unwrap();
+        std::fs::write(tmp.path().join("up/c.toml"), "c").unwrap();
+        let at = |p: &str| tmp.path().join(p).to_string_lossy().into_owned();
+
+        let one = plan_transfers(&at("up/*.toml"), Some("~/etc")).unwrap();
+        assert_eq!(one[0].remote, "~/etc/c.toml");
+
+        let parent = plan_transfers(&at("up/sub/.."), Some("~/in")).unwrap();
+        assert_eq!(parent[0].remote, "~/in/up/c.toml");
+    }
     use std::fs;
 
     #[test]

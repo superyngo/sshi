@@ -213,13 +213,14 @@ fn render_output_html(output: &serde_json::Value) -> String {
                 }
             }
         }
-        if let Some(stderr) = output.get("stderr") {
-            let s = stderr.as_str().unwrap_or("");
-            if !s.is_empty() {
-                html.push_str(&format!(
-                    "<strong>stderr:</strong><pre>{}</pre>",
-                    html_escape(s)
-                ));
+        for (key, title) in [("files_planned", "Would sync:"), ("errors", "Errors:")] {
+            if let Some(arr) = output.get(key).and_then(|v| v.as_array()) {
+                if !arr.is_empty() {
+                    html.push_str(&format!("<strong>{title}</strong><br>"));
+                    for item in arr.iter().filter_map(|v| v.as_str()) {
+                        html.push_str(&format!("  {}<br>", html_escape(item)));
+                    }
+                }
             }
         }
         return html;

@@ -48,6 +48,8 @@ impl SyncOutputStyle {
 pub(crate) enum DirExpandResult {
     File,
     Directory(Vec<String>),
+    /// A directory whose listing hit an error: the files found, not all of them.
+    Partial(Vec<String>),
     Missing,
 }
 

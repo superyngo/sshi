@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-24
 
+- fix: report failures truthfully (B88, B101, B103, B104): `sync` no longer calls unreadable files or failed listings "in sync" and lists paths found nowhere as skipped; a partial `cp` fails, wildcards copy into the folder and `..` cannot escape it; diagnostics go to stderr, control characters are escaped and a closed pipe no longer panics; unreachable hosts and `sync` failures are logged, `sync` rows name the receiving host, and `--out` shows errors and the dry-run plan
 - fix: keep edit times, permissions and symlinks when copying (B86, B87): `sync` copies keep the source's modification time, so `newest` no longer overwrites a later edit with an older copy; `sync` and `cp` keep a replaced file's permissions and write through symlinks; `[[sync]].mode` now applies
 - fix(state): let several processes open a new or old database at once (B121): the first run, or the first run after upgrading from v1.3.3 or older, no longer fails with "database is locked" or "duplicate column name"
 - docs: close B115 in `docs/plan/BACKLOG.md`

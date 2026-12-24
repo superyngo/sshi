@@ -5,3 +5,13 @@ pub mod printer;
 pub mod progress;
 pub mod report;
 pub mod summary;
+
+/// `println!` that ignores a closed stdout (`sshi log | head`) instead of
+/// panicking.
+#[macro_export]
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}

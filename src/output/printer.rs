@@ -23,6 +23,7 @@ pub fn no_color_allows() -> bool {
 pub fn format_host_line(host: &str, status: &str, detail: &str, color: bool) -> String {
     let max_name_len = 12;
     let padded = format!("{:width$}", host, width = max_name_len);
+    let detail = crate::util::sanitize(detail);
     let (symbol, color_code) = match status {
         "ok" => ("✓", "\x1b[32m"),    // green
         "error" => ("✗", "\x1b[31m"), // red
@@ -39,7 +40,7 @@ pub fn format_host_line(host: &str, status: &str, detail: &str, color: bool) -> 
 
 /// Print a host-prefixed line with color gated on stdout being a TTY and `NO_COLOR`.
 pub fn print_host_line(host: &str, status: &str, detail: &str) {
-    println!("{}", format_host_line(host, status, detail, should_color()));
+    crate::outln!("{}", format_host_line(host, status, detail, should_color()));
 }
 
 #[cfg(test)]
