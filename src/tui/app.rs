@@ -1319,7 +1319,7 @@ impl App {
             return Ok(Some(handled));
         }
 
-        // Info popup intercepts: Esc/i close it; Tab/i cycle sections; arrows scroll.
+        // Info popup intercepts: Esc closes it; Tab/i cycle sections; arrows scroll.
         if let Some(handled) = self.handle_info_key(key)? {
             return Ok(Some(handled));
         }
@@ -1577,7 +1577,7 @@ impl App {
         }
     }
 
-    /// Info popup: Esc/i close, Tab/i cycle sections, arrows scroll.
+    /// Info popup: Esc closes, Tab/i cycle sections, arrows scroll.
     fn handle_info_key(&mut self, key: KeyEvent) -> Result<Option<bool>> {
         if !(self.info_open) {
             return Ok(None);
@@ -2879,16 +2879,18 @@ impl App {
     fn render_tab_info_body(&self) -> String {
         match self.active_tab {
             TabId::Operate => format!(
-                "Operate tab\n\nSelect an operation with ← → on the Operation row.\n\ncheck — collect host metrics and write to DB.\nrun   — execute a shell command on all targets.\nexec  — upload and run a local script on targets.\nsync  — sync files between hosts.\ncp    — copy a local file/dir to targets (defaults to ~).\n\nUse ← → on Target mode to change filter; Enter on Members/Skip to select targets; press Enter on [Execute] to run.\nSet the Out field to write a .json/.html report (auto-named if left bare).\n`d` toggles dry-run: a preview that contacts no hosts and writes no report.\nEsc cancels a running operation (may take up to {}s per host).\n\nTab cycles fields within a section; ↑↓ move across sections.\nPgUp/PgDn/Home/End scroll the applicable-entries list and the progress popup.\n\nResults popup opens automatically upon completion; press Esc to close.",
+                "Operate tab\n\nSelect an operation with ← → on the Operation row.\n\ncheck — collect host metrics and write to DB.\nrun   — execute a shell command on all targets.\nexec  — upload and run a local script on targets.\nsync  — sync files between hosts.\ncp    — copy a local file/dir to targets (defaults to ~).\n\nUse ← → on Target mode to change filter; Enter on Members/Skip to select targets; press Enter on [Execute] to run.\nSet the Out field to write a .json/.html report (auto-named if left bare).\n`D` toggles dry-run: a preview that contacts no hosts and writes no report.\nEsc cancels a running operation (may take up to {}s per host).\n\nTab cycles fields within a section; ↑↓ move across sections.\nPgUp/PgDn/Home/End scroll the applicable-entries list and the progress popup.\n\nResults popup opens automatically upon completion; press Esc to close.",
                 self.last_timeout_secs
             ),
             TabId::View => "View tab\n\nView checkout snapshots, host/config list, or operation log.\nUse ↑↓ to move between fields; ←→ switches op (on Op row) or target mode.\nEnter on Members/Skip opens the picker; PgUp/PgDn/Home/End scroll results.\no     — export the currently viewed data to a report file.\nData refreshes automatically on op switch and after operations.".to_string(),
             TabId::Config => format!(
-                "Config tab (read-only browser)\n\n\
+                "Config tab\n\n\
                  Sidebar: ↑↓ / jk to move between sections and entries.\n\
                  Space / Enter on a ▼/▶ section header collapses or expands it.\n\
                  Field table: → or Tab to enter, ← to return to sidebar.\n\
-                 Within each pane: ↑↓ / jk / PgUp / PgDn / Home / End.\n\n\
+                 Within each pane: ↑↓ / jk / PgUp / PgDn / Home / End.\n\
+                 e / Enter edits a field; a adds an entry; d deletes one; Del\n\
+                 clears a field. Changes are saved to the config file.\n\n\
                  E  — open config in $VISUAL / $EDITOR / vi (TUI suspends,\n\
                       resumes after exit; config reloads if file was changed).\n\n\
                  Config path: {}",
@@ -2949,7 +2951,7 @@ Global keys
               tab's first field
   ?           Toggle this help (Tab: Help / About)
   L           Toggle log overlay
-  i           Toggle contextual info popup
+  i           Open the info popup; again for the next section
 
 Operate tab
   ↑↓ / j k    Move field: Operation → Target → Members → Skip →
@@ -2988,6 +2990,7 @@ View tab
 Member picker popup (Members / Skip)
   ↑↓ / j k    Move selection
   Space / x   Toggle item selection
+  a           Add a new entry (Entries pickers)
   Enter       Apply selection
   Esc         Cancel
 
@@ -3055,7 +3058,7 @@ Log overlay
                 Overlay::Export => &["Enter:Save", "Esc:Cancel"],
                 Overlay::MemberPicker => &["↑↓:Move", "Space:Toggle", "Enter:Apply", "Esc:Cancel"],
                 Overlay::Help => &["↑↓/PgUp/PgDn:Scroll", "Tab:Help/About", "Esc/?:Close"],
-                Overlay::Info => &["↑↓/PgUp/PgDn:Scroll", "Tab:Section", "Esc/i:Close"],
+                Overlay::Info => &["↑↓/PgUp/PgDn:Scroll", "Tab/i:Section", "Esc:Close"],
                 Overlay::Log => &["↑↓/PgUp/PgDn:Scroll", "Esc/L:Close"],
                 Overlay::Results => &["↑↓/PgUp/PgDn:Scroll", "Enter/Esc:Close"],
                 Overlay::RunConfirm => &["y:Run", "n/Esc:Cancel"],

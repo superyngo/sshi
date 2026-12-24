@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-24
 
+- fix(tui): the Info and Help popups match the keys (`D` for dry-run, `i` cycles sections, `a` adds in name pickers) and no longer call the Config tab read-only (B117)
 - docs: the SSH transport reference no longer says hashed `known_hosts` entries are not matched or that `--sudo` elevates on Windows (B117)
 - fix(tui): a `check` that matches no `[[check]]` entry says so instead of showing "0 hosts" (B122)
 - fix: `sync` no longer copies leftover upload temp files, keeps outer spaces in file names, and reports names containing a newline instead of splitting them (B112)
