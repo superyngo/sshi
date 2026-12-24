@@ -103,6 +103,16 @@ async fn sync_inner(
     let mut summary = SyncSummary::default();
 
     let requested_paths = requested_sync_paths(ctx, names, positional);
+    // Refuses a bad `mode` before anything is contacted. Files of recursive
+    // entries take theirs in `run_recursive_entries`.
+    let mut modes: HashMap<String, u32> = HashMap::new();
+    for entry in ctx.resolve_syncs(names) {
+        if let Some(mode) = entry.mode_bits()?.filter(|_| !entry.recursive) {
+            for path in &entry.paths {
+                modes.entry(path.clone()).or_insert(mode);
+            }
+        }
+    }
 
     for host in &hosts {
         host_file_map
@@ -260,6 +270,7 @@ async fn sync_inner(
             &reachable_hosts,
             &mut all_paths,
             &mut path_source_map,
+            &mut modes,
             &sessions,
             verbose,
         )
@@ -284,6 +295,7 @@ async fn sync_inner(
             ctx,
             &reachable_hosts,
             &all_decisions,
+            &modes,
             &pool.limiter,
             &sessions,
             dry_run,
@@ -361,6 +373,7 @@ async fn expand_paths(
     reachable_hosts: &[Arc<HostEntry>],
     all_paths: &mut Vec<String>,
     path_source_map: &mut PathSourceMap<'_>,
+    modes: &mut HashMap<String, u32>,
     sessions: &Arc<dyn SessionPool>,
     verbose: bool,
 ) -> Result<()> {
@@ -427,6 +440,9 @@ async fn expand_paths(
                             if new_paths_seen.insert(file_path.clone()) {
                                 new_paths.push(file_path.clone());
                                 path_source_map.entry(file_path.clone()).or_insert(src);
+                                if let Some(mode) = modes.get(path).copied() {
+                                    modes.entry(file_path.clone()).or_insert(mode);
+                                }
                             }
                         }
                         if verbose && expanded_files.is_empty() {
@@ -486,6 +502,9 @@ async fn expand_paths(
                             if new_paths_seen.insert(file_path.clone()) {
                                 new_paths.push(file_path.clone());
                                 path_source_map.entry(file_path.clone()).or_insert(None);
+                                if let Some(mode) = modes.get(path).copied() {
+                                    modes.entry(file_path.clone()).or_insert(mode);
+                                }
                             }
                         }
                         if verbose && expanded_files.is_empty() {
@@ -624,6 +643,7 @@ async fn distribute_batch(
     ctx: &Context,
     reachable_hosts: &[Arc<HostEntry>],
     all_decisions: &[SyncDecision],
+    modes: &HashMap<String, u32>,
     limiter: &crate::host::concurrency::ConcurrencyLimiter,
     sessions: &Arc<dyn SessionPool>,
     dry_run: bool,
@@ -693,7 +713,17 @@ async fn distribute_batch(
             }
         }
 
-        match distribute_pooled(reachable_hosts, decision, ctx.timeout, limiter, sessions).await {
+        let mode = modes.get(&decision.path).copied();
+        match distribute_pooled(
+            reachable_hosts,
+            decision,
+            ctx.timeout,
+            limiter,
+            sessions,
+            mode,
+        )
+        .await
+        {
             Ok((succeeded, failed_uploads)) => {
                 if !succeeded.is_empty() {
                     if verbose {
@@ -895,6 +925,7 @@ async fn run_recursive_entries(
             dry_run,
             push_missing,
             *effective_source,
+            entry.mode_bits()?,
             Arc::clone(sessions),
             summary,
             !verbose,
@@ -965,6 +996,7 @@ async fn sync_path_across(
     dry_run: bool,
     push_missing: bool,
     source_override: Option<&str>,
+    mode: Option<u32>,
     sessions: Arc<dyn SessionPool>,
     summary: &mut SyncSummary,
     quiet: bool,
@@ -1094,7 +1126,7 @@ async fn sync_path_across(
                 continue;
             }
 
-            match distribute_pooled(hosts, decision, ctx.timeout, limiter, &sessions).await {
+            match distribute_pooled(hosts, decision, ctx.timeout, limiter, &sessions, mode).await {
                 Ok((succeeded, failed_uploads)) => {
                     if !succeeded.is_empty() {
                         if !quiet {

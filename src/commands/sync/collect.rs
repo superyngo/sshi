@@ -288,7 +288,7 @@ pub(crate) fn build_batch_metadata_cmd(paths: &[String], shell: ShellType) -> St
             format!(
                 "for f in {files}; do \
                  echo \"---FILE:$f\"; \
-                 stat -c '%Y %s' \"$f\" 2>/dev/null || stat -f '%m %z' \"$f\" 2>/dev/null || echo \"MISSING\"; \
+                 {{ [ -e \"$f\" ] && {{ stat -L -c '%Y %s' \"$f\" 2>/dev/null || stat -L -f '%m %z' \"$f\" 2>/dev/null; }}; }} || echo \"MISSING\"; \
                  (sha256sum \"$f\" 2>/dev/null || shasum -a 256 \"$f\" 2>/dev/null) || echo \"NOHASH\"; \
                  done",
                 files = expanded.join(" ")

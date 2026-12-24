@@ -145,6 +145,13 @@ File operations in `src/host/sftp.rs` are built on `russh_sftp::client::SftpSess
 - **Close errors surface**: the remote handle is flushed and `shutdown()` explicitly (`russh-sftp`'s `Drop` close is fire-and-forget); a flush or close failure fails the transfer before the rename.
 - **Idle timeout**: `default_timeout` / `--timeout` bounds each step (open, each chunk read/write, flush, close, rename), not the whole transfer — a slow transfer that keeps moving never times out; one stalled for the timeout fails with `… timed out (no progress for Ns)`.
 
+### Times, Permissions and Symlinks
+
+- **Symlinked targets**: `follow_links` replaces the file a link points to (creating it for a dangling link) and leaves the link in place.
+- **Times**: `sync` gives each copy its source's modification time, so `conflict_strategy = newest` compares edit times. `cp` leaves the time of the copy.
+- **Permissions** (`Sh` targets only): `[[sync]].mode` if set, else the replaced file's, else, for a new file, the source's (`sync`) or the local file's (`cp`, on Unix). Until they are set, the temp file is `0600`. Time and permissions are set before the rename; if that fails, the target is left untouched. `exec`'s temporary script keeps the server's default and is then made executable.
+- **Reading**: on `Sh` hosts the metadata command follows links (`stat -L`). Windows hosts report a link's own time.
+
 ### Path Resolution and Auto-Directory Creation
 
 - **Remote Home Directory Detection**: `remote_home_dir` evaluates remote home paths by running shell-appropriate commands (`echo $HOME` for POSIX `Sh`, `Write-Output $env:USERPROFILE` for `PowerShell`, `echo %USERPROFILE%` for `Cmd`).

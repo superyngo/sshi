@@ -155,7 +155,7 @@ Each `[[sync]]` entry defines a file synchronization task.
 | `id` | `string` | `""` | Stable 8-hex-character identifier used for TUI persistence state. |
 | `paths` | `array of strings` | *(required)* | File or directory paths to synchronize across hosts. |
 | `recursive` | `boolean` (`bool`) | `false` | Whether to synchronize directories recursively. |
-| `mode` | `string` (`Option<String>`) | `None` | Optional file permissions mode string (e.g. `"0644"`). |
+| `mode` | `string` (`Option<String>`) | `None` | Permissions, as three or four octal digits (e.g. `"0644"`), given to every file this entry writes on a Unix host. Files whose content already matches are not touched. Without it, an existing file keeps its permissions and a new one gets the source's. Any other value stops `sync` before it contacts a host. |
 | `source` | `string` (`Option<String>`) | `None` | Fixed source host alias. If specified, bypasses automatic source selection (e.g. newest mtime). |
 
 ### Example

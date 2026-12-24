@@ -284,7 +284,7 @@ async fn exec_on_host_pooled(
             Err(_) => {
                 let fallback = format!("~/{}", suffix);
                 sessions
-                    .upload(host, script_path, &fallback, timeout)
+                    .upload(host, script_path, &fallback, Default::default(), timeout)
                     .await?;
                 fallback
             }

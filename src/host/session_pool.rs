@@ -6,6 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::config::schema::ShellType;
+use crate::host::sftp::{SourceAttrs, UploadAttrs};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use russh::client::{self, Handle};
@@ -38,6 +40,7 @@ pub trait SessionPool: Send + Sync {
         host: &HostEntry,
         local_path: &Path,
         remote_path: &str,
+        attrs: UploadAttrs,
         timeout_secs: u64,
     ) -> Result<()>;
 
@@ -48,7 +51,7 @@ pub trait SessionPool: Send + Sync {
         remote_path: &str,
         local_path: &Path,
         timeout_secs: u64,
-    ) -> Result<()>;
+    ) -> Result<SourceAttrs>;
 
     /// Names of all successfully connected hosts.
     fn reachable_hosts(&self) -> Vec<String>;
@@ -231,9 +234,10 @@ impl SessionPool for RusshSessionPool {
         host: &HostEntry,
         local_path: &Path,
         remote_path: &str,
+        attrs: UploadAttrs,
         timeout_secs: u64,
     ) -> Result<()> {
-        RusshSessionPool::upload(self, host, local_path, remote_path, timeout_secs).await
+        RusshSessionPool::upload(self, host, local_path, remote_path, attrs, timeout_secs).await
     }
 
     async fn download(
@@ -242,7 +246,7 @@ impl SessionPool for RusshSessionPool {
         remote_path: &str,
         local_path: &Path,
         timeout_secs: u64,
-    ) -> Result<()> {
+    ) -> Result<SourceAttrs> {
         RusshSessionPool::download(self, host, remote_path, local_path, timeout_secs).await
     }
 
@@ -509,6 +513,7 @@ impl RusshSessionPool {
         host: &crate::config::schema::HostEntry,
         local_path: &std::path::Path,
         remote_path: &str,
+        attrs: UploadAttrs,
         timeout_secs: u64,
     ) -> Result<()> {
         let timeout = Duration::from_secs(timeout_secs);
@@ -532,8 +537,9 @@ impl RusshSessionPool {
             &sftp,
             rename.as_ref().as_ref(),
             local_path,
-            remote_path,
-            &home,
+            &dest,
+            mode,
+            attrs.mtime,
             timeout,
         )
         .await
@@ -546,7 +552,7 @@ impl RusshSessionPool {
         remote_path: &str,
         local_path: &std::path::Path,
         timeout_secs: u64,
-    ) -> Result<()> {
+    ) -> Result<SourceAttrs> {
         let sftp = self
             .sftp_session(&host.ssh_host, Duration::from_secs(timeout_secs))
             .await?;
@@ -557,14 +563,19 @@ impl RusshSessionPool {
                 Duration::from_secs(timeout_secs),
             )
             .await?;
-        crate::host::sftp::download(
+        let mut source = crate::host::sftp::download(
             &sftp,
             remote_path,
             local_path,
             &home,
             Duration::from_secs(timeout_secs),
         )
-        .await
+        .await?;
+        // A Windows server's permission bits say nothing about a Unix file.
+        if host.shell != ShellType::Sh {
+            source.mode = None;
+        }
+        Ok(source)
     }
 
     /// Run SFTP probe on all connected hosts. Records failures in `sftp_failed`.
