@@ -81,7 +81,9 @@ pub async fn collect_pooled(
                             let why = super::parser::first_line_of(&metrics_raw_stdout, metric);
                             let msg = format!(
                                 "{metric}: {}",
-                                why.as_deref().unwrap_or(metrics_raw_stderr.trim())
+                                why.as_deref()
+                                    .or(Some(metrics_raw_stderr.trim()).filter(|s| !s.is_empty()))
+                                    .unwrap_or("no readable output")
                             );
                             failed += 1;
                             errors.push(msg);

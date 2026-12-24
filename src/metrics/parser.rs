@@ -779,6 +779,11 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_silent_failed_probe_has_no_first_line() {
+        assert_eq!(first_line_of("---METRIC:network\n\n", "network"), None);
+    }
+
     /// B110: run the real `sh` probe with fake tools first on `PATH`.
     #[cfg(unix)]
     fn run_probe_with(metric: &str, tool: &str, script: &str) -> String {
