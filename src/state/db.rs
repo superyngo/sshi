@@ -2,9 +2,10 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 
 const CURRENT_VERSION: u32 = 2;
 
@@ -126,12 +127,12 @@ pub fn open(override_dir: Option<&std::path::Path>) -> Result<Connection> {
     let conn = Connection::open(&path)
         .with_context(|| format!("Failed to open database {}", path.display()))?;
 
-    // Enable WAL mode for better concurrent reads; raise the busy timeout so
-    // concurrent CLI + TUI access waits instead of returning SQLITE_BUSY, and
+    // Raise the busy timeout so concurrent CLI + TUI access waits instead of
+    // returning SQLITE_BUSY, enable WAL mode for better concurrent reads, and
     // drop synchronous from FULL to NORMAL (documented fast/safe combo under WAL).
-    conn.execute_batch(
-        "PRAGMA journal_mode=WAL;\nPRAGMA busy_timeout=5000;\nPRAGMA synchronous=NORMAL;",
-    )?;
+    conn.execute_batch("PRAGMA busy_timeout=5000;")?;
+    enable_wal(&conn)?;
+    conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
 
     #[cfg(unix)]
     restrict_to_owner(&path);
@@ -179,12 +180,30 @@ fn restrict_to_owner(path: &std::path::Path) {
     }
 }
 
+/// B121: SQLite does not always call the busy handler for this switch: it
+/// fails at once while another connection holds a write lock, so retry here.
+fn enable_wal(conn: &Connection) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match conn.execute_batch("PRAGMA journal_mode=WAL;") {
+            Err(e)
+                if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return Ok(result?),
+        }
+    }
+}
+
 #[cfg(test)]
 pub fn migrate_for_test(conn: &Connection) {
     migrate(conn).unwrap();
 }
 
-fn migrate(conn: &Connection) -> Result<()> {
+/// The schema version of the database, refusing one this build doesn't know.
+fn schema_version(conn: &Connection) -> Result<u32> {
     let version: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     // A newer binary migrated this DB: don't rewrite its marker downward or
     // run against a schema this build doesn't know (B58).
@@ -194,14 +213,25 @@ fn migrate(conn: &Connection) -> Result<()> {
              upgrade sshi or set [settings].state_dir to another directory"
         );
     }
+    Ok(version)
+}
 
+fn migrate(conn: &Connection) -> Result<()> {
+    if schema_version(conn)? == CURRENT_VERSION {
+        return Ok(());
+    }
+
+    // B121: take the write lock before reading the version again, so that only
+    // one process applies each step and the others find it done.
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let version = schema_version(&tx)?;
     if version < 1 {
-        conn.execute_batch(include_str!("migrations/001_init.sql"))?;
+        tx.execute_batch(include_str!("migrations/001_init.sql"))?;
     }
     if version < 2 {
-        // ALTER TABLE is not idempotent; check first in case two connections
-        // race to apply this migration against the same on-disk DB.
-        let has_col: i64 = conn
+        // ALTER TABLE is not idempotent, and the column may already be there
+        // without the version: earlier builds wrote them separately.
+        let has_col: i64 = tx
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('operation_log') WHERE name = 'stdout'",
                 [],
@@ -209,10 +239,11 @@ fn migrate(conn: &Connection) -> Result<()> {
             )
             .unwrap_or(0);
         if has_col == 0 {
-            conn.execute_batch(include_str!("migrations/002_log_stdout.sql"))?;
+            tx.execute_batch(include_str!("migrations/002_log_stdout.sql"))?;
         }
     }
-    conn.pragma_update(None, "user_version", CURRENT_VERSION)?;
+    tx.pragma_update(None, "user_version", CURRENT_VERSION)?;
+    tx.commit()?;
 
     Ok(())
 }
@@ -263,6 +294,45 @@ mod tests {
             let mode = real.path().join(f).metadata().unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "{f}");
         }
+    }
+
+    /// B121: several processes may open a new or an outdated database at once.
+    fn open_at_once(prepare: impl Fn(&std::path::Path)) {
+        const OPENERS: usize = 8;
+        for _ in 0..50 {
+            let dir = tempfile::tempdir().unwrap();
+            prepare(dir.path());
+            let start = std::sync::Barrier::new(OPENERS);
+            std::thread::scope(|s| {
+                let openers: Vec<_> = (0..OPENERS)
+                    .map(|_| {
+                        s.spawn(|| {
+                            start.wait();
+                            open(Some(dir.path())).map(drop)
+                        })
+                    })
+                    .collect();
+                for opener in openers {
+                    opener.join().unwrap().unwrap();
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn open_new_database_concurrently() {
+        open_at_once(|_| {});
+    }
+
+    #[test]
+    fn open_v1_database_concurrently() {
+        open_at_once(|dir| {
+            let conn = Connection::open(dir.join("sshi.db")).unwrap();
+            conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+            conn.execute_batch(include_str!("migrations/001_init.sql"))
+                .unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        });
     }
 
     #[test]

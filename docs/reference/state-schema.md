@@ -50,12 +50,12 @@ pub struct DbHandle {
 When `db::open` initializes a connection, it executes the following pragmas:
 
 ```sql
-PRAGMA journal_mode=WAL;
 PRAGMA busy_timeout=5000;
+PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 ```
 
-- **`journal_mode=WAL`**: Enables Write-Ahead Logging. Readers (such as the TUI view refresh or CLI log queries) do not block writers (such as metric collection tasks or sync operations), and writers do not block readers.
+- **`journal_mode=WAL`**: Enables Write-Ahead Logging. Readers (such as the TUI view refresh or CLI log queries) do not block writers (such as metric collection tasks or sync operations), and writers do not block readers. SQLite does not always call the busy handler for this switch, so `db::open` retries it for up to 5 seconds while the database is busy.
 - **`busy_timeout=5000`**: Sets a 5000ms (5 second) busy handler. If another process or thread holds a write lock, queries wait up to 5 seconds before returning an `SQLITE_BUSY` error.
 - **`synchronous=NORMAL`**: In WAL mode, `NORMAL` synchronous reduces disk sync operations while maintaining full database integrity against application crashes.
 
@@ -69,9 +69,10 @@ Database migrations are embedded into the compiled binary and managed sequential
 
 - **Current schema version**: Tracked by the constant `CURRENT_VERSION = 2` in `src/state/db.rs`.
 - **Version inspection**: On startup, `db::open` queries `PRAGMA user_version`.
+- **Concurrency**: A database already at `CURRENT_VERSION` is not written to. Otherwise the steps and the version update run in one `BEGIN IMMEDIATE` transaction, which reads the version again after taking the write lock, so processes opening the same database at once apply each step only once.
 - **Sequential application**: If `user_version` is less than `CURRENT_VERSION`, pending migrations are applied in ascending order:
   - **Version 0 → 1**: Executes `src/state/migrations/001_init.sql` (creates `check_snapshots`, `host_last_seen`, `sync_state`, `operation_log`, and associated indexes).
-  - **Version 1 → 2**: Executes `src/state/migrations/002_log_stdout.sql` (adds `stdout` column to `operation_log`). To guard against race conditions across concurrent processes, migration 2 performs an idempotent column check via `pragma_table_info('operation_log')` before running `ALTER TABLE`.
+  - **Version 1 → 2**: Executes `src/state/migrations/002_log_stdout.sql` (adds `stdout` column to `operation_log`). Earlier builds added the column and set the version separately, so migration 2 first checks `pragma_table_info('operation_log')` for the column.
 - **Version update**: After all migrations succeed, `PRAGMA user_version` is set to `CURRENT_VERSION`.
 - **Newer database**: If `user_version` is greater than `CURRENT_VERSION` (the file was migrated by a newer sshi), `db::open` fails with "schema vN is newer than this sshi supports" and leaves the file untouched; upgrade sshi or point `[settings].state_dir` elsewhere.
 
@@ -87,10 +88,10 @@ To add migration `N` (e.g., version 3):
 3. Add a new conditional block in `db::migrate`:
    ```rust
    if version < 3 {
-       conn.execute_batch(include_str!("migrations/003_<description>.sql"))?;
+       tx.execute_batch(include_str!("migrations/003_<description>.sql"))?;
    }
    ```
-4. If the migration alters existing tables, include defensive checks (e.g., inspecting `pragma_table_info`) where necessary to handle concurrent execution safely.
+4. Run it on the transaction `tx`, so that it is applied together with the version update.
 
 ---
 
