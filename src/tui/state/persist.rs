@@ -74,7 +74,7 @@ impl ActiveTab {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TargetFilterState {
     #[serde(default, deserialize_with = "deserialize_enum_or_default")]
@@ -85,21 +85,12 @@ pub struct TargetFilterState {
     #[serde(default, deserialize_with = "deserialize_enum_or_default")]
     pub shell: ShellMode,
     pub serial: bool,
+    /// Effective per-host timeout. Only read back from state files written
+    /// before `timeout_override` existed.
+    #[serde(skip_serializing)]
     pub timeout: u64,
-}
-
-impl Default for TargetFilterState {
-    fn default() -> Self {
-        Self {
-            mode: TargetFilterMode::default(),
-            groups: Vec::new(),
-            hosts: Vec::new(),
-            skip: Vec::new(),
-            shell: ShellMode::default(),
-            serial: false,
-            timeout: 30,
-        }
-    }
+    /// Timeout the user picked in the TUI; 0 follows `default_timeout` (B109).
+    pub timeout_override: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -401,13 +392,13 @@ mod tests {
         s.tui_state.active_tab = ActiveTab::Operate;
         s.target_filter.mode = TargetFilterMode::Groups;
         s.target_filter.groups = vec!["web".to_string(), "db".to_string()];
-        s.target_filter.timeout = 90;
+        s.target_filter.timeout_override = 90;
         let serialized = toml::to_string(&s).unwrap();
         let parsed: TuiPersistedState = toml::from_str(&serialized).unwrap();
         assert_eq!(parsed.tui_state.active_tab, ActiveTab::Operate);
         assert_eq!(parsed.target_filter.mode, TargetFilterMode::Groups);
         assert_eq!(parsed.target_filter.groups, vec!["web", "db"]);
-        assert_eq!(parsed.target_filter.timeout, 90);
+        assert_eq!(parsed.target_filter.timeout_override, 90);
     }
 
     #[test]

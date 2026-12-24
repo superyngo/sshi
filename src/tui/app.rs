@@ -6,7 +6,7 @@
 //! signal handlers (SIGHUP/SIGTERM on Unix, ctrl_c on Windows).
 //!
 //! Phase 4 (§19): Config tab 3-level read-only browser (section → entry → field)
-//! + external editor 4-stage flow (§7.4) with config_mtime change detection.
+//! + external editor 4-stage flow (§7.4) with content change detection.
 
 use std::future::Future;
 use std::io::{self, Write as _};
@@ -52,7 +52,7 @@ use super::state::persist::{
     self, ActiveTab, OperationKind, TargetFilterMode, TargetFilterState, TuiPersistedState,
 };
 use super::tabs::config_tab::ConfigTabState;
-use super::tabs::config_tab::ConfigZone;
+use super::tabs::config_tab::{read_disk_text, ConfigZone};
 use super::tabs::operate_tab::{self, OpField, OperateRenderData};
 use super::tabs::TabId;
 use super::theme::Theme;
@@ -61,8 +61,17 @@ use crate::host::auth::{SshAuthRequest, SshAuthSender};
 /// Persist `config` to `path` if `dirty` is set; clear `dirty` on success.
 /// On failure emits a `tracing::error!` — the caller is presumed to be the
 /// shutdown path where no UI is available to display errors.
-fn flush_config_if_dirty(dirty: &mut bool, config: &AppConfig, path: Option<&std::path::Path>) {
+fn flush_config_if_dirty(
+    dirty: &mut bool,
+    config: &AppConfig,
+    path: Option<&std::path::Path>,
+    disk_text: &Option<String>,
+) {
     if !*dirty {
+        return;
+    }
+    if read_disk_text(path) != *disk_text {
+        tracing::error!("config changed on disk; not saving on quit");
         return;
     }
     match crate::config::app::save(config, path) {
@@ -74,6 +83,9 @@ fn flush_config_if_dirty(dirty: &mut bool, config: &AppConfig, path: Option<&std
         }
     }
 }
+
+const CONFLICT_MSG: &str =
+    "Config changed on disk: not saved. R on Config tab reloads (drops your change)";
 
 /// Idle time after the last state change before the TUI state file is written.
 const STATE_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(500);
@@ -229,8 +241,14 @@ impl App {
         let active_tab = persisted.tui_state.active_tab.to_tab_id();
         let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
         let config_tab = ConfigTabState::new(&ctx.config, ctx.config_path.as_deref());
-        let timeout = if persisted.target_filter.timeout > 0 {
-            persisted.target_filter.timeout
+        // Older state files stored the effective value; their 30 was the
+        // built-in default, not a choice (B109).
+        let filter = &mut persisted.target_filter;
+        if filter.timeout_override == 0 && filter.timeout != 30 {
+            filter.timeout_override = filter.timeout;
+        }
+        let timeout = if filter.timeout_override > 0 {
+            filter.timeout_override
         } else {
             ctx.config.settings.default_timeout
         };
@@ -1402,6 +1420,7 @@ impl App {
                         self.db_stale = false;
                     }
                     Err(e) => {
+                        self.error = Some(format!("View query failed: {e}"));
                         tracing::warn!("Checkout snapshot fetch failed: {e}");
                         // Leave db_stale true so the next reload retries.
                     }
@@ -1661,15 +1680,30 @@ impl App {
                             Some(v)
                         }
                     };
-                    self.view.log = crate::commands::log::log_core(
+                    let result = crate::commands::log::log_core(
                         &ctx,
                         self.view.log_last,
                         since,
                         host,
                         self.view.log_action.clone(),
                         self.view.log_errors,
-                    )
-                    .unwrap_or_default();
+                    );
+                    match result {
+                        Ok(log) => {
+                            self.view.log = log;
+                            if self
+                                .error
+                                .as_deref()
+                                .is_some_and(|e| e.starts_with("View query failed"))
+                            {
+                                self.error = None;
+                            }
+                        }
+                        Err(e) => {
+                            self.view.log = Default::default();
+                            self.error = Some(format!("View query failed: {e}"));
+                        }
+                    }
                     self.view.dirty = false;
                 }
             }
@@ -1682,8 +1716,33 @@ impl App {
             Event::Resize(_, _) => Ok(true),
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
             Event::Mouse(m) => self.handle_mouse(m),
+            Event::Paste(text) => self.handle_paste(&text),
             _ => Ok(false),
         }
+    }
+
+    /// B109: pasted text only ever reaches a text input, and never as Enter.
+    fn handle_paste(&mut self, text: &str) -> Result<bool> {
+        let overlays = self.overlays();
+        let typing = self.popup.auth.is_some()
+            || self.popup.export.is_some()
+            || (overlays == [Overlay::Config] && self.config_tab.text_input_active())
+            || (overlays.is_empty() && self.text_input_active());
+        if !typing {
+            return Ok(false);
+        }
+        let line = text.trim_end_matches(['\r', '\n']);
+        if line.contains(['\r', '\n']) {
+            self.notice = Some("Multi-line paste ignored".to_string());
+            return Ok(true);
+        }
+        for c in line.chars() {
+            let c = if c == '\t' { ' ' } else { c };
+            if !c.is_control() {
+                self.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))?;
+            }
+        }
+        Ok(true)
     }
 
     /// B83: route a mouse event through the last frame's hit map. Clicks and
@@ -2449,7 +2508,7 @@ impl App {
             KeyCode::Char('1') => {
                 if self.active_tab == TabId::Config && self.config_tab.config_dirty {
                     self.error = Some(
-                        "Config save failed — fix the error before switching tabs.".to_string(),
+                        "Config not saved: press R to reload it, or fix the error, before switching tabs.".to_string(),
                     );
                     return Ok(Some(true));
                 }
@@ -2459,7 +2518,7 @@ impl App {
             KeyCode::Char('2') => {
                 if self.active_tab == TabId::Config && self.config_tab.config_dirty {
                     self.error = Some(
-                        "Config save failed — fix the error before switching tabs.".to_string(),
+                        "Config not saved: press R to reload it, or fix the error, before switching tabs.".to_string(),
                     );
                     return Ok(Some(true));
                 }
@@ -2469,7 +2528,7 @@ impl App {
             KeyCode::Char('3') => {
                 if self.active_tab == TabId::Config && self.config_tab.config_dirty {
                     self.error = Some(
-                        "Config save failed — fix the error before switching tabs.".to_string(),
+                        "Config not saved: press R to reload it, or fix the error, before switching tabs.".to_string(),
                     );
                     return Ok(Some(true));
                 }
@@ -2480,7 +2539,7 @@ impl App {
             KeyCode::Tab | KeyCode::BackTab => {
                 if self.active_tab == TabId::Config && self.config_tab.config_dirty {
                     self.error = Some(
-                        "Config save failed — fix the error before switching tabs.".to_string(),
+                        "Config not saved: press R to reload it, or fix the error, before switching tabs.".to_string(),
                     );
                     return Ok(Some(true));
                 }
@@ -2512,10 +2571,28 @@ impl App {
                     }
                     // Skip editor open if save failed: config_dirty stays true
                     // and self.error is set by save_config(); the user sees
-                    // the error and can react.
-                    if !self.config_tab.config_dirty {
+                    // the error and can react. A file changed on disk still
+                    // opens, so it can be fixed (B90).
+                    if !self.config_tab.config_dirty
+                        || read_disk_text(self.config_path.as_deref()) != self.config_tab.disk_text
+                    {
                         self.needs_editor_open = true;
                     }
+                }
+                Ok(true)
+            }
+            KeyCode::Char('R')
+                if self.active_tab == TabId::Config
+                    && self.config_tab.entry_form.is_none()
+                    && self.config_tab.editing_field.is_none() =>
+            {
+                if self.running_op.is_some() {
+                    self.error =
+                        Some("Cannot reload config while an operation is running.".to_string());
+                } else if let Ok(path) =
+                    crate::config::app::resolve_path(self.config_path.as_deref())
+                {
+                    self.reload_config_from_disk(&path);
                 }
                 Ok(true)
             }
@@ -2584,6 +2661,7 @@ impl App {
                         };
                         // Keep the value used at execution time in sync with the
                         // edited field (last_timeout_secs feeds execute_*).
+                        self.target_filter.timeout_override = self.target_filter.timeout;
                         self.last_timeout_secs = self.target_filter.timeout;
                         self.save_state();
                     }
@@ -3211,6 +3289,10 @@ impl App {
         self.checkout_columns = DisplayColumns::from_config(&self.config);
         self.db_stale = true;
         self.view.dirty = true;
+        if self.target_filter.timeout_override == 0 {
+            self.target_filter.timeout = self.config.settings.default_timeout;
+            self.last_timeout_secs = self.target_filter.timeout;
+        }
     }
 
     fn save_config(&mut self) {
@@ -3220,6 +3302,10 @@ impl App {
         let snap = self.config_tab.consume_pending_snapshot();
         let explicit_path = self.config_path.clone();
         let path_arg = explicit_path.as_deref();
+        if read_disk_text(path_arg) != self.config_tab.disk_text {
+            self.error = Some(CONFLICT_MSG.to_string());
+            return;
+        }
         match crate::config::app::save(&self.config, path_arg) {
             Ok(()) => {
                 self.config_tab.config_dirty = false;
@@ -3255,7 +3341,26 @@ impl App {
             &mut self.config_tab.config_dirty,
             &self.config,
             self.config_path.as_deref(),
+            &self.config_tab.disk_text,
         );
+    }
+
+    /// Replace the in-memory config with the file's content, dropping any
+    /// unsaved change. On failure the old config stays and saves stay refused.
+    fn reload_config_from_disk(&mut self, path: &std::path::Path) {
+        let snap = self.config_tab.capture_selection(&self.config);
+        match crate::config::app::load(Some(path)) {
+            Ok(Some(new_config)) => {
+                self.config = Arc::new(new_config);
+                self.on_config_changed();
+                self.config_tab.reload(&self.config, Some(path));
+                self.config_tab.reload_banner_until = Some(Instant::now() + Duration::from_secs(2));
+                self.config_tab.restore_selection(snap, &self.config);
+                self.error = None;
+            }
+            Ok(None) => self.error = Some("Config file not found.".to_string()),
+            Err(e) => self.error = Some(format!("Config reload failed: {e:#}")),
+        }
     }
 
     fn config_add_kind(&self) -> Option<super::tabs::config_tab::EntryFormKind> {
@@ -3502,15 +3607,11 @@ impl App {
             },
         };
 
-        // Snapshot the cursor identity before the editor may rewrite the
-        // config — mirrors save_config's capture/restore flow (audit §1 P8
-        // MED, also covers the editor-bypass gap noted in the same finding).
-        let snap = self.config_tab.capture_selection(&self.config);
-
         // Same order as `sshi config`: $VISUAL → $EDITOR → platform default.
         let editor = crate::commands::config::resolve_editor();
 
         // Stage 1 — PAUSE: leave alternate screen + disable raw mode.
+        let _ = execute!(io::stdout(), crossterm::event::DisableBracketedPaste);
         let _ = execute!(
             io::stdout(),
             crossterm::event::DisableMouseCapture,
@@ -3529,6 +3630,7 @@ impl App {
             terminal::EnterAlternateScreen,
             crossterm::event::EnableMouseCapture
         );
+        let _ = execute!(io::stdout(), crossterm::event::EnableBracketedPaste);
         terminal.clear()?;
 
         if let Err(e) = &status {
@@ -3536,32 +3638,9 @@ impl App {
             return Ok(());
         }
 
-        // Detect mtime change and reload config if file was modified.
-        let new_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-
-        let should_reload = match (self.config_tab.config_mtime, new_mtime) {
-            (Some(old), Some(new)) => old != new,
-            // On Windows mtime granularity is 2s; also treat a successful exit as reload signal.
-            _ => status.map(|s| s.success()).unwrap_or(false),
-        };
-
-        if should_reload {
-            match crate::config::app::load(Some(&path)) {
-                Ok(Some(new_config)) => {
-                    self.config = Arc::new(new_config);
-                    self.on_config_changed();
-                    self.config_tab.reload(&self.config, Some(&path));
-                    self.config_tab.reload_banner_until =
-                        Some(Instant::now() + Duration::from_secs(2));
-                    self.config_tab.restore_selection(snap, &self.config);
-                }
-                Ok(None) => {
-                    self.error = Some("Config file disappeared after editor exit.".to_string());
-                }
-                Err(e) => {
-                    self.error = Some(format!("Config reload failed: {e}"));
-                }
-            }
+        // Reload if the file no longer matches what is loaded.
+        if read_disk_text(Some(&path)) != self.config_tab.disk_text {
+            self.reload_config_from_disk(&path);
         }
 
         Ok(())
@@ -3883,13 +3962,13 @@ impl App {
         let inner = block.inner(popup_area);
         frame.render_widget(block, popup_area);
 
-        // Clamp scroll so it never exceeds the content height.
-        let max_scroll = view.lines.len().saturating_sub(1);
+        // Clamp scroll to the rows as wrapped, not the logical lines (B109).
+        let p = Paragraph::new(view.lines.clone()).wrap(Wrap { trim: false });
+        let max_scroll = p
+            .line_count(inner.width)
+            .saturating_sub(inner.height as usize);
         let clamped_scroll = self.popup.completed_report_scroll.min(max_scroll);
-        let p = Paragraph::new(view.lines.clone())
-            .scroll((clamped_scroll as u16, 0))
-            .wrap(Wrap { trim: false });
-        frame.render_widget(p, inner);
+        frame.render_widget(p.scroll((clamped_scroll as u16, 0)), inner);
         // Store back so End key settles at real bottom on next frame.
         self.popup.completed_report_scroll = clamped_scroll;
     }
@@ -4056,6 +4135,7 @@ Config tab
   d           Delete focused entry (y confirms)
               Changes autosave to disk, keeping file formatting
   E           Open config in $VISUAL/$EDITOR (TUI suspends, reloads on change)
+  R           Reload config from disk (drops an unsaved change)
 
 Log overlay
   L           Open / close
@@ -4613,7 +4693,8 @@ mod flush_tests {
         let path = tmp.to_path_buf();
 
         let mut dirty = true;
-        flush_config_if_dirty(&mut dirty, &config, Some(&path));
+        let disk = std::fs::read_to_string(&path).ok();
+        flush_config_if_dirty(&mut dirty, &config, Some(&path), &disk);
 
         assert!(!dirty, "dirty flag must be cleared on successful save");
         let loaded = cfg_app::load(Some(&path))
@@ -4631,7 +4712,8 @@ mod flush_tests {
         let mtime_before = std::fs::metadata(&path).unwrap().modified().unwrap();
 
         let mut dirty = false;
-        flush_config_if_dirty(&mut dirty, &config, Some(&path));
+        let disk = std::fs::read_to_string(&path).ok();
+        flush_config_if_dirty(&mut dirty, &config, Some(&path), &disk);
 
         assert!(!dirty);
         let mtime_after = std::fs::metadata(&path).unwrap().modified().unwrap();
@@ -4962,6 +5044,87 @@ mod navbar_focus_tests {
             auth_sender: None,
         };
         App::from_context_with_state_path(&ctx, None, state_file_path)
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+            .unwrap();
+    }
+
+    /// B90: a file changed outside the TUI is not overwritten; `R` takes it,
+    /// and a typo found on reload keeps saves refused.
+    #[test]
+    fn save_refuses_a_changed_file_until_reload() {
+        let mut app = minimal_app();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[settings]\ndefault_timeout = 7\n").unwrap();
+        app.config_path = Some(path.clone());
+        app.reload_config_from_disk(&path);
+        app.active_tab = TabId::Config;
+
+        let external =
+            "[settings]\ndefault_timeout = 8\n\n[[host]]\nname = \"b\"\nssh_host = \"b\"\nshell = \"sh\"\n";
+        std::fs::write(&path, external).unwrap();
+        app.config_tab.config_dirty = true;
+        app.save_config();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+        assert_eq!(app.error.as_deref(), Some(CONFLICT_MSG));
+
+        press(&mut app, KeyCode::Char('R'));
+        assert_eq!(app.config.host.len(), 1);
+        assert_eq!(app.target_filter.timeout, 8);
+        assert!(app.error.is_none() && !app.config_tab.config_dirty);
+
+        std::fs::write(&path, "[[host]\n").unwrap();
+        press(&mut app, KeyCode::Char('R'));
+        app.save_config();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[[host]\n");
+    }
+
+    /// B109: pasted newlines never act as keys, outside a text input nothing does.
+    #[test]
+    fn paste_only_reaches_a_text_input() {
+        let mut app = minimal_app();
+        app.active_tab = TabId::Operate;
+        assert!(!app.handle_event(Event::Paste("q".into())).unwrap());
+        app.operate.focus = OpField::Command;
+        app.operate.run_command.activate();
+        app.handle_event(Event::Paste("a\nq".into())).unwrap();
+        assert_eq!(app.operate.run_command.value, "");
+        app.handle_event(Event::Paste("echo q\n".into())).unwrap();
+        assert_eq!(app.operate.run_command.value, "echo q");
+        assert_eq!(app.operate.run_command.mode, InputMode::Active);
+    }
+
+    /// B109: a failing Log query says so instead of showing no entries.
+    #[test]
+    fn log_query_error_is_shown() {
+        let mut app = minimal_app();
+        app.view.op = super::super::state::persist::ViewOperationKind::Log;
+        app.view.log_since_input = crate::tui::components::input_field::InputField::new("zzz");
+        app.refresh_view();
+        assert!(app
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with("View query failed"));
+        app.view.log_since_input = crate::tui::components::input_field::InputField::new("");
+        app.refresh_view();
+        assert!(app.error.is_none());
+    }
+
+    /// B109: an unchosen timeout follows `default_timeout`.
+    #[test]
+    fn legacy_saved_30_follows_default_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("tui_state.toml");
+        std::fs::write(&state, "[target_filter]\ntimeout = 30\n").unwrap();
+        let app = minimal_app_with_state_path(state.clone());
+        assert_eq!(app.target_filter.timeout_override, 0);
+        std::fs::write(&state, "[target_filter]\ntimeout = 45\n").unwrap();
+        let app = minimal_app_with_state_path(state);
+        assert_eq!(app.target_filter.timeout_override, 45);
     }
 
     fn test_host(name: &str, group: &str) -> Arc<crate::config::schema::HostEntry> {

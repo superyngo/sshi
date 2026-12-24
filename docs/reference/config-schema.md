@@ -181,10 +181,12 @@ Configuration file I/O is managed by `src/config/app.rs` using `toml_edit::Docum
 3. **Structured In-Place Updates**:
    - `[settings]` scalars are mutated in place via `set_scalar`, preserving whitespace, formatting, and per-key inline comments (e.g. `max_concurrency = 10  # max 50`). An inline `settings = { … }` table is accepted and rewritten as a `[settings]` section.
    - Unknown top-level keys inside `[settings]` or the document root are retained across saves.
-   - Array-of-tables (`[[host]]`, `[[check]]`, `[[sync]]`) are fully reconstructed from in-memory structs on write: top-level section comments survive, but individual per-entry inline comments inside table entries are replaced. Keys that are not schema fields are carried over from the matching existing entry (matched by non-empty `id`, else `name`); removed schema fields stay removed.
+   - `[[host]]`, `[[check]]`, `[[check.path]]` and `[[sync]]` entries are merged into the matching existing entry (non-empty `id`, else `name` or `path`; a renamed entry by position), so comments, layout and keys that are not schema fields are kept; removed schema fields stay removed.
+   - A file that is not valid TOML is never rewritten; the save fails.
+   - The TUI also refuses to save while the file differs from what it loaded (see [tui.md](tui.md)).
    - `propagate_deletes` (`[settings]` and `[[sync]]`) was removed because sync never deleted files. A file that still has it loads; the next save drops it. While it is `true`, commands that load the config print a warning to stderr; the TUI prints it before opening, so it is visible after quitting.
 4. **Validation**: Before writing to disk, the generated TOML is round-trip validated with `toml::from_str::<AppConfig>` to ensure syntactic validity.
-5. **Atomic Write**: Saves write to a temporary file (`.sshi-config-*.tmp`) next to the config, `fsync` it, and atomically rename it (`tempfile::persist`) to prevent corrupted or partial writes. If the config path is a symlink, it is resolved first so the target file is replaced and the link is kept.
+5. **Atomic Write**: Saves write to a temporary file (`.sshi-config-*.tmp`) next to the config, give it the existing file's mode (a new file is `0600`), `fsync` it, and atomically rename it (`tempfile::persist`) to prevent corrupted or partial writes. If the config path is a symlink, it is resolved first so the target file is replaced and the link is kept.
 
 ---
 

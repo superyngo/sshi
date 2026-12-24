@@ -11,6 +11,7 @@ use anyhow::Result;
 use crate::commands::Context;
 
 use super::app::App;
+use super::log_layer::LogBufferHandle;
 use super::terminal::{install_panic_hook, TerminalGuard};
 
 /// §4 entry: detect TTY/TERM, then either launch TUI or fall back to help.
@@ -19,7 +20,11 @@ use super::terminal::{install_panic_hook, TerminalGuard};
 ///   0 — clean TUI quit
 ///   1 — TUI requested but unavailable (handled by caller in main.rs)
 ///   2 — non-TTY environment, help printed
-pub async fn run_or_fallback(verbose: bool, config_path: Option<&Path>) -> Result<()> {
+pub async fn run_or_fallback(
+    verbose: bool,
+    config_path: Option<&Path>,
+    log_buffer: Option<LogBufferHandle>,
+) -> Result<()> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         crate::cli::print_help_with_newline();
         process::exit(2);
@@ -48,7 +53,8 @@ pub async fn run_or_fallback(verbose: bool, config_path: Option<&Path>) -> Resul
     let timeout = config.settings.default_timeout;
     let ctx = Context {
         config: std::sync::Arc::new(config),
-        config_path: config_path.map(|p| p.to_path_buf()),
+        // Always a concrete path, so saves can be checked against the file (B90).
+        config_path: crate::config::app::resolve_path(config_path).ok(),
         db,
         timeout,
         mode: crate::commands::TargetMode::All,
@@ -64,6 +70,6 @@ pub async fn run_or_fallback(verbose: bool, config_path: Option<&Path>) -> Resul
     install_panic_hook();
     let _guard = TerminalGuard::install()?;
 
-    let mut app = App::from_context(&ctx, None);
+    let mut app = App::from_context(&ctx, log_buffer);
     app.run().await
 }

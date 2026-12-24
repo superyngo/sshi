@@ -117,24 +117,17 @@ pub fn save(config: &AppConfig, custom_path: Option<&Path>) -> Result<()> {
 
     let new_content = match std::fs::read_to_string(&path) {
         Ok(original) => {
-            let trimmed = strip_bom(&original);
-            match trimmed.parse::<DocumentMut>() {
-                Ok(mut doc) => {
-                    apply_config_to_doc(&mut doc, config)?;
-                    let candidate = doc.to_string();
-                    // Round-trip validate: catch apply_config_to_doc bugs before writing.
-                    toml::from_str::<AppConfig>(&candidate)
-                        .context("apply_config_to_doc produced invalid TOML; aborting write")?;
-                    candidate
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "Config comments lost — file contained non-standard formatting \
-                         that toml_edit could not parse: {e}"
-                    );
-                    toml::to_string_pretty(config).context("Failed to serialize config")?
-                }
-            }
+            // B90: a file we cannot parse (typo from an editor) is never rewritten
+            // from memory.
+            let mut doc = strip_bom(&original)
+                .parse::<DocumentMut>()
+                .with_context(|| format!("Not overwriting unparseable {}", path.display()))?;
+            apply_config_to_doc(&mut doc, config)?;
+            let candidate = doc.to_string();
+            // Round-trip validate: catch apply_config_to_doc bugs before writing.
+            toml::from_str::<AppConfig>(&candidate)
+                .context("apply_config_to_doc produced invalid TOML; aborting write")?;
+            candidate
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let serialized =
@@ -159,6 +152,12 @@ pub fn save(config: &AppConfig, custom_path: Option<&Path>) -> Result<()> {
     tmp.as_file()
         .sync_all()
         .context("Failed to fsync temp config file")?;
+    // B107: the temp file is created 0600; keep the existing file's mode.
+    if let Ok(meta) = std::fs::metadata(&path) {
+        tmp.as_file()
+            .set_permissions(meta.permissions())
+            .context("Failed to set config file mode")?;
+    }
     tmp.persist(&path)
         .map_err(|e| e.error)
         .with_context(|| format!("Failed to persist {}", path.display()))?;
@@ -188,10 +187,9 @@ fn set_scalar<V: Into<Value>>(table: &mut Table, key: &str, v: V) {
 /// Mutate a parsed TOML document in place to reflect the in-memory `AppConfig`.
 ///
 /// `[settings]` is updated in place via `set_scalar`, preserving per-key inline
-/// comments and decor. `[[host]]` / `[[check]]` / `[[sync]]` array-of-tables
-/// are fully rebuilt: per-entry inline comments are lost but top-level section
-/// comments survive; unknown keys inside an entry are carried over from the
-/// matching old entry (`write_aot`, B43). Unknown top-level keys are preserved
+/// comments and decor. `[[host]]` / `[[check]]` / `[[sync]]` entries are merged
+/// into the matching old entry so their comments and unknown keys survive
+/// (`merge_entry`, B43, B107). Unknown top-level keys are preserved
 /// automatically by `toml_edit`.
 fn apply_config_to_doc(doc: &mut DocumentMut, config: &AppConfig) -> Result<()> {
     // Ensure [settings] exists as a table; B43: accept inline `settings = {…}`.
@@ -265,13 +263,6 @@ fn apply_config_to_doc(doc: &mut DocumentMut, config: &AppConfig) -> Result<()> 
         }
     }
 
-    // Host/Check/Sync sections: rebuild the entire ArrayOfTables. This
-    // preserves the top-level [settings] in-place edits (with comments) but
-    // loses per-entry inline comments — acceptable trade-off given the file
-    // is tool-managed and inline comments inside [[host]]/[[check]]/[[sync]]
-    // entries are rare in practice. Previously these sections were never
-    // written back, so any Hosts/Checks/Syncs edit through the TUI was
-    // silently dropped on save (only [settings] persisted).
     write_aot(
         doc,
         "host",
@@ -306,10 +297,92 @@ fn same_entry(a: &Table, b: &Table) -> bool {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
+    // `[[check.path]]` entries have neither; their `path` identifies them.
     match (get(a, "id"), get(b, "id")) {
         (Some(x), Some(y)) => x == y,
-        _ => get(a, "name").is_some() && get(a, "name") == get(b, "name"),
+        _ => ["name", "path"]
+            .iter()
+            .any(|k| get(a, k).is_some() && get(a, k) == get(b, k)),
     }
+}
+
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::String(x), Value::String(y)) => x.value() == y.value(),
+        (Value::Integer(x), Value::Integer(y)) => x.value() == y.value(),
+        (Value::Boolean(x), Value::Boolean(y)) => x.value() == y.value(),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| same_value(a, b))
+        }
+        _ => false,
+    }
+}
+
+/// B107: apply `new` on top of the entry as it is in the file, so comments,
+/// layout and unknown keys (B43) survive. `known` keys absent from `new` are
+/// removed.
+fn merge_entry(prev: &Table, new: Table, known: &[&str]) -> Table {
+    let mut out = prev.clone();
+    for k in known {
+        if !new.contains_key(k) {
+            out.remove(k);
+        }
+    }
+    for (k, item) in new.iter() {
+        match (out.get_mut(k), item) {
+            (Some(Item::Value(old)), Item::Value(v)) => {
+                if !same_value(old, v) {
+                    let decor = old.decor().clone();
+                    *old = v.clone();
+                    *old.decor_mut() = decor;
+                }
+            }
+            (Some(Item::ArrayOfTables(old)), Item::ArrayOfTables(v)) => {
+                *old = merge_aot(
+                    &old.iter().cloned().collect::<Vec<_>>(),
+                    v.iter().cloned(),
+                    &[],
+                );
+            }
+            _ => {
+                out.insert(k, item.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Pair each new entry with the file entry it came from: same id/name first,
+/// then same position (a rename) when the number of entries is unchanged.
+fn merge_aot(old: &[Table], new: impl Iterator<Item = Table>, known: &[&str]) -> ArrayOfTables {
+    let new: Vec<Table> = new.collect();
+    let mut used = vec![false; old.len()];
+    let mut pairs: Vec<Option<usize>> = new
+        .iter()
+        .map(|t| {
+            let i = (0..old.len()).find(|&i| !used[i] && same_entry(&old[i], t));
+            if let Some(i) = i {
+                used[i] = true;
+            }
+            i
+        })
+        .collect();
+    if old.len() == new.len() {
+        for (i, pair) in pairs.iter_mut().enumerate() {
+            if pair.is_none() && !used[i] {
+                *pair = Some(i);
+                used[i] = true;
+            }
+        }
+    }
+    let mut aot = ArrayOfTables::new();
+    for (t, pair) in new.into_iter().zip(pairs) {
+        aot.push(match pair {
+            Some(i) => merge_entry(&old[i], t, known),
+            None => t,
+        });
+    }
+    aot
 }
 
 fn write_aot<T, F>(doc: &mut DocumentMut, key: &str, items: &[T], known: &[&str], to_table: F)
@@ -325,18 +398,7 @@ where
         .and_then(|i| i.as_array_of_tables())
         .map(|a| a.iter().cloned().collect())
         .unwrap_or_default();
-    let mut aot = ArrayOfTables::new();
-    for item in items {
-        let mut t = to_table(item);
-        if let Some(prev) = old.iter().find(|o| same_entry(o, &t)) {
-            for (k, v) in prev.iter() {
-                if !known.contains(&k) && !t.contains_key(k) {
-                    t.insert(k, v.clone());
-                }
-            }
-        }
-        aot.push(t);
-    }
+    let aot = merge_aot(&old, items.iter().map(to_table), known);
     doc.insert(key, Item::ArrayOfTables(aot));
 }
 
@@ -506,6 +568,46 @@ fn inject_config_comments(toml_str: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B107: comments, inline comments and file mode survive a save, also for a
+    /// renamed entry.
+    #[test]
+    fn save_keeps_entry_comments_and_mode() {
+        let f = write_tmp(
+            "# top\n[[host]]\nname = \"a\"\nssh_host = \"x\" # inline\nshell = \"sh\"\n\n\
+             # second\n[[host]]\nname = \"b\"\nssh_host = \"y\"\nshell = \"sh\"\n\n\
+             # checks\n[[check]]\nname = \"c\"\nenabled = [\"online\"]\n\n\
+             # logs\n[[check.path]]\npath = \"/l\"\nlabel = \"L\"\n",
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let mut cfg = load(Some(&f)).unwrap().unwrap();
+        Arc::make_mut(&mut cfg.host[1]).name = "renamed".into();
+        save(&cfg, Some(&f)).unwrap();
+        let out = std::fs::read_to_string(&f).unwrap();
+        for kept in [
+            "# top", "# inline", "# second", "renamed", "# checks", "# logs",
+        ] {
+            assert!(out.contains(kept), "{kept}: {out}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&f).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o644);
+        }
+    }
+
+    /// B90: a file with a typo is left as it is.
+    #[test]
+    fn save_refuses_an_unparseable_file() {
+        let f = write_tmp("[[host]\n");
+        assert!(save(&AppConfig::default(), Some(&f)).is_err());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "[[host]\n");
+    }
 
     // Returns TempPath (not NamedTempFile) so the file handle is closed before
     // callers invoke save(), which needs an atomic rename on Windows. Windows

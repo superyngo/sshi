@@ -165,8 +165,9 @@ Unset optional values render as dim `(none)`. The breadcrumb row below the panes
 - **Delete Entry (`d`)**: Press `d` to request deletion of the selected `host`, `check`, or `sync` entry. A confirmation popup (`ConfirmState`, sized to its text) prompts before deletion; only `y` deletes — a bare `Enter` does nothing — and `n`/`Esc` cancels. The discard-unsaved-changes prompt also accepts `Enter`.
 
 #### External Editor & Comment Preservation
-- **External Editor (`E`)**: Press `E` to suspend the TUI and open `config.toml` in `$VISUAL`, `$EDITOR`, or `vi` (`notepad` on Windows) — the same order as `sshi config` (`commands::config::resolve_editor`). The TUI tracks file modification timestamps (`config_mtime`) and automatically reloads and re-validates the configuration upon editor exit.
+- **External Editor (`E`)**: Press `E` to suspend the TUI and open `config.toml` in `$VISUAL`, `$EDITOR`, or `vi` (`notepad` on Windows) — the same order as `sshi config` (`commands::config::resolve_editor`). On editor exit the file is reloaded if its text differs from what was loaded.
 - **Comment Preservation**: All programmatic writes use `toml_edit` (`src/config/app.rs`), preserving user comments, whitespace, formatting, and unrecognized top-level tables.
+- **Changes made outside the TUI**: a save is refused while the file differs from the text last loaded or saved (`ConfigTabState::disk_text`), including on quit. `R` on the Config tab reloads it and drops the unsaved change; `E` still opens it. If the reload fails, saves stay refused.
 
 ---
 
@@ -204,7 +205,7 @@ Focus moves linearly through focusable elements using `↑` / `↓` / `j` / `k`:
 2. `TargetMode`: Filter strategy (`All`, `Groups`, `Hosts`, `Shell`). `←` / `→` cycles mode.
 3. `TargetMembers`: Visible when mode is not `All`. `Enter` opens member picker (`Space` cycles shell when mode is `Shell`).
 4. `Skip`: Excluded hosts. `Enter` opens host picker; `Delete` clears.
-5. `Timeout`: Per-host execution timeout in seconds. `←` / `→` adjusts by $\pm 5\text{s}$ (minimum 1s).
+5. `Timeout`: Per-host execution timeout in seconds. `←` / `→` adjusts by $\pm 5\text{s}$ (minimum 1s). Until you change it here it follows `settings.default_timeout`.
 6. `Serial`: Toggle parallel vs serial ($1$ host at a time) execution. `Space` or `S` toggles.
 7. `DryRun`: Toggle dry-run preview mode. `Space` or `D` toggles.
 8. `Out`: Path to write report output (`-o/--out`). `Enter` activates input; `Delete` clears. A path the report could not be written to (wrong format, missing folder, a folder instead of a file) shows an error in the footer and the operation does not start.
@@ -276,6 +277,9 @@ Text inputs throughout the TUI (`InputField` in `src/tui/components/input_field.
 ### Input Modes & Isolation
 - `InputMode::Normal`: The field displays its current text; global single-key shortcuts operate normally.
 - `InputMode::Active`: The field captures keyboard focus with a visible cursor block. **All global single-letter shortcuts (such as `q`, `1`, `2`, `3`, `?`, `i`, `L`) are suspended** to prevent accidental command dispatch while typing.
+
+### Paste
+Bracketed paste is enabled. Pasted text goes only to an active text input or prompt and is otherwise ignored; a paste with several lines inserts nothing and shows a notice (a trailing newline is dropped). Windows delivers no paste events to the TUI, so a paste there arrives as keystrokes.
 
 ### Keybinding Reference
 
@@ -368,7 +372,7 @@ hosts = []
 skip = []
 shell = "Sh"        # "Sh" | "PowerShell" | "Cmd"
 serial = false
-timeout = 30
+timeout_override = 0 # 0: follow settings.default_timeout
 
 [operate]
 operation = "Check" # "Check" | "Run" | "Exec" | "Sync" | "Cp"
