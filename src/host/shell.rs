@@ -67,6 +67,13 @@ pub fn temp_dir(shell: ShellType) -> &'static str {
 /// and `runas` cannot observe the elevated process exit status or capture stdout/stderr (B31).
 pub fn sudo_wrap(shell: ShellType, command: &str) -> anyhow::Result<String> {
     match shell {
+        // B105: `sudo` applies to one command only, so a compound line runs in
+        // an elevated shell. A single command stays as is, which keeps
+        // command-specific sudoers rules working.
+        ShellType::Sh if is_compound(command) => Ok(format!(
+            "sudo sh -c {}",
+            crate::host::quote::quote_arg(shell, command)?
+        )),
         ShellType::Sh => Ok(format!("sudo {}", command)),
         ShellType::PowerShell | ShellType::Cmd => {
             anyhow::bail!(
@@ -75,6 +82,31 @@ pub fn sudo_wrap(shell: ShellType, command: &str) -> anyhow::Result<String> {
             )
         }
     }
+}
+
+/// Whether an sh line holds several commands: an unquoted `;`, `|`, `&` or
+/// newline that is not part of a redirection such as `2>&1`.
+fn is_compound(command: &str) -> bool {
+    let mut chars = command.trim().chars().peekable();
+    let (mut quote, mut previous) = (None, ' ');
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                chars.next();
+            }
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ';' | '|' | '\n') => return true,
+            (None, '&') if !matches!(previous, '>' | '<') && chars.peek() != Some(&'>') => {
+                return true
+            }
+            _ => {}
+        }
+        previous = c;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -101,6 +133,29 @@ mod tests {
     fn test_sudo_wrap_sh() {
         let wrapped = sudo_wrap(ShellType::Sh, "apt update").unwrap();
         assert_eq!(wrapped, "sudo apt update");
+    }
+
+    /// B105: every command of a compound line is elevated.
+    #[test]
+    fn sudo_wraps_compound_lines_only() {
+        for plain in [
+            "ls -l",
+            "grep 'a|b;c' f",
+            "cmd 2>&1",
+            "cmd &>log",
+            r"find . -exec x {} \;",
+        ] {
+            assert_eq!(
+                sudo_wrap(ShellType::Sh, plain).unwrap(),
+                format!("sudo {plain}")
+            );
+        }
+        for compound in ["a; b", "a && b", "a | b", "a &", "a\nb"] {
+            assert_eq!(
+                sudo_wrap(ShellType::Sh, compound).unwrap(),
+                format!("sudo sh -c '{compound}'")
+            );
+        }
     }
 
     #[test]

@@ -152,7 +152,7 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
 
     let temp_entries: Vec<Arc<HostEntry>> = detect_hosts
         .iter()
-        .map(|name| Arc::new(HostEntry::placeholder(name, name)))
+        .map(|name| core::init_host(&ctx.config.host, name))
         .collect();
 
     let mut progress = SyncProgress::new();
@@ -194,6 +194,7 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
             if answer.trim().eq_ignore_ascii_case("y") {
                 let accepted = batch_keyscan_and_accept(
                     &host_key_failures,
+                    &ctx.config.host,
                     ctx.timeout,
                     ctx.concurrency(),
                     None,
@@ -210,7 +211,7 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
                 if !accepted.is_empty() {
                     let retry_entries: Vec<Arc<HostEntry>> = accepted
                         .iter()
-                        .map(|name| Arc::new(HostEntry::placeholder(name, name)))
+                        .map(|name| core::init_host(&ctx.config.host, name))
                         .collect();
 
                     crate::outln!("\nRetrying {} host(s)...", accepted.len());
@@ -275,7 +276,16 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
                 for (name, _err) in &auth_failures {
                     let q = format!("Copy your public key to '{name}' (ssh-copy-id)?");
                     if prompt_yes_no(&q)? {
-                        if run_interactive("ssh-copy-id", &[name]) {
+                        // `ssh-copy-id` reads ssh_config only, so pass the
+                        // host's own `proxy_jump` along (B92).
+                        let jump = core::jump_setting(&ctx.config.host, name)
+                            .map(|j| format!("ProxyJump={j}"));
+                        let mut args = Vec::new();
+                        if let Some(jump) = &jump {
+                            args.extend(["-o", jump.as_str()]);
+                        }
+                        args.push(name);
+                        if run_interactive("ssh-copy-id", &args) {
                             printer::print_host_line(name, "ok", "public key copied");
                             copied.push(name.clone());
                         } else {
@@ -297,7 +307,7 @@ pub async fn run(ctx: &Context, dry_run: bool, skip: Vec<String>) -> Result<()> 
             if !copied.is_empty() {
                 let retry_entries: Vec<Arc<HostEntry>> = copied
                     .iter()
-                    .map(|name| Arc::new(HostEntry::placeholder(name, name)))
+                    .map(|name| core::init_host(&ctx.config.host, name))
                     .collect();
 
                 crate::outln!("\nRetrying {} host(s)...", copied.len());

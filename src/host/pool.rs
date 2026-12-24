@@ -80,11 +80,16 @@ impl SshPool {
         progress.start_host_check(hosts.len());
         let mut session_pool =
             RusshSessionPool::setup(hosts, timeout, global_concurrency, auth_sender).await?;
-        let connected = session_pool.reachable_hosts().len();
+        // Count hosts, not connections: hosts can share one (B118).
+        let reachable = session_pool.reachable_hosts();
+        let connected = hosts
+            .iter()
+            .filter(|h| reachable.contains(&h.ssh_host))
+            .count();
 
         if probe_sftp && connected > 0 {
             session_pool.run_sftp_probe(hosts, timeout).await;
-            let sftp_failed = session_pool.sftp_failed_hosts().len();
+            let sftp_failed = by_host_name(hosts, session_pool.sftp_failed_hosts()).len();
             let effective_ok = connected.saturating_sub(sftp_failed);
             progress.finish_host_check(effective_ok, hosts.len() - effective_ok);
         } else {

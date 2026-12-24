@@ -36,6 +36,8 @@ pub struct ResolvedHostConfig {
 #[derive(Debug, Clone, Default)]
 struct Block {
     patterns: Vec<String>,
+    /// `Host` scopes of the files that `Include`d this block; all must match.
+    outer: Vec<Vec<String>>,
     hostname: Option<String>,
     user: Option<String>,
     port: Option<u16>,
@@ -66,7 +68,9 @@ impl ParsedSshConfig {
         let mut identities_only: Option<bool> = None;
 
         for block in &self.blocks {
-            if block_matches_host(&block.patterns, alias) {
+            if block_matches_host(&block.patterns, alias)
+                && block.outer.iter().all(|p| block_matches_host(p, alias))
+            {
                 if hostname.is_none() {
                     hostname = block.hostname.clone();
                 }
@@ -91,9 +95,29 @@ impl ParsedSshConfig {
             }
         }
 
-        let hostname = hostname.unwrap_or_else(|| alias.to_string());
         let user = user.unwrap_or_else(whoami::username);
         let port = port.unwrap_or(22);
+        let hostname = match hostname {
+            Some(h) => expand_tokens(&h, &[('h', alias)]),
+            None => alias.to_string(),
+        };
+        let proxy_jump = proxy_jump.filter(|j| !j.eq_ignore_ascii_case("none"));
+        if !identity_files.is_empty() {
+            let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
+            let local_user = whoami::username();
+            let port_text = port.to_string();
+            let tokens = [
+                ('h', hostname.as_str()),
+                ('n', alias),
+                ('r', user.as_str()),
+                ('p', port_text.as_str()),
+                ('u', local_user.as_str()),
+                ('d', home.as_deref().unwrap_or("~")),
+            ];
+            for f in &mut identity_files {
+                *f = expand_tokens(&f.to_string_lossy(), &tokens).into();
+            }
+        }
         if identity_files.is_empty() {
             if let Some(home) = dirs::home_dir() {
                 identity_files = default_identity_files(&home);
@@ -111,6 +135,95 @@ impl ParsedSshConfig {
             identities_only,
         }
     }
+
+    /// Resolve a `ProxyJump` hop, `[ssh://][user@]host[:port]`: `host` is
+    /// looked up like any alias, and `user` / `port` override the result.
+    pub fn resolve_jump(&self, spec: &str) -> ResolvedHostConfig {
+        let rest = spec.strip_prefix("ssh://").unwrap_or(spec);
+        let rest = rest.trim_end_matches('/');
+        let (user, rest) = match rest.rsplit_once('@') {
+            Some((u, r)) => (Some(u), r),
+            None => (None, rest),
+        };
+        let (host, port) = if let Some(v6) = rest.strip_prefix('[') {
+            match v6.split_once(']') {
+                Some((h, tail)) => (h, tail.strip_prefix(':').and_then(|p| p.parse().ok())),
+                None => (rest, None),
+            }
+        } else {
+            match rest.split_once(':') {
+                // More than one colon is a bare IPv6 address, not a port.
+                Some((h, p)) if !p.contains(':') => (h, p.parse().ok()),
+                _ => (rest, None),
+            }
+        };
+        let mut resolved = self.query(host);
+        if let Some(u) = user {
+            resolved.user = u.to_string();
+        }
+        if let Some(p) = port {
+            resolved.port = p;
+        }
+        resolved
+    }
+}
+
+/// Expand `%x` tokens; `%%` is `%`, and an unknown token is left as written.
+fn expand_tokens(value: &str, tokens: &[(char, &str)]) -> String {
+    let mut out = String::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('%') => out.push('%'),
+            Some(t) => match tokens.iter().find(|(k, _)| *k == t) {
+                Some((_, v)) => out.push_str(v),
+                None => out.extend(['%', t]),
+            },
+            None => out.push('%'),
+        }
+    }
+    out
+}
+
+/// Split a config line into its lower-cased keyword and arguments, as
+/// OpenSSH does: one optional `=` after the keyword, `"…"` / `'…'` quoting,
+/// and `#` starting a comment at the start of an argument.
+fn split_line(line: &str) -> Option<(String, Vec<String>)> {
+    let line = line.trim();
+    let end = line.find(|c: char| c.is_whitespace() || c == '=')?;
+    let (key, rest) = line.split_at(end);
+    if key.is_empty() || key.starts_with('#') {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix('=').unwrap_or(rest);
+
+    let mut args = Vec::new();
+    let mut chars = rest.chars().peekable();
+    loop {
+        while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        match chars.peek() {
+            None | Some('#') => break,
+            Some(_) => {}
+        }
+        let mut arg = String::new();
+        let mut quote = None;
+        for c in chars.by_ref() {
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some(_) => arg.push(c),
+                None if c == '"' || c == '\'' => quote = Some(c),
+                None if c.is_whitespace() => break,
+                None => arg.push(c),
+            }
+        }
+        args.push(arg);
+    }
+    (!args.is_empty()).then(|| (key.to_ascii_lowercase(), args))
 }
 
 fn block_matches_host(patterns: &[String], host: &str) -> bool {
@@ -185,7 +298,7 @@ fn include_blocks(
         tracing::warn!("ssh_config Include nested too deeply at '{value}'; ignored");
         return Vec::new();
     }
-    let path = crate::util::expand_tilde(std::path::Path::new(value.trim_matches('"')));
+    let path = crate::util::expand_tilde(std::path::Path::new(value));
     let resolved = match base_dir {
         Some(base) if path.is_relative() => base.join(path),
         _ => path,
@@ -206,7 +319,12 @@ fn include_blocks(
                 depth + 1,
                 scope.clone(),
             ) {
-                Ok(sub) => blocks.extend(sub.blocks),
+                Ok(sub) => blocks.extend(sub.blocks.into_iter().map(|mut b| {
+                    if let Some(s) = scope.as_ref().filter(|s| s.as_slice() != ["*"]) {
+                        b.outer.push(s.clone());
+                    }
+                    b
+                })),
                 Err(e) => tracing::warn!("Failed to parse included {}: {e}", file.display()),
             },
             Err(e) => tracing::warn!("Failed to read included {}: {e}", file.display()),
@@ -268,117 +386,73 @@ fn parse_ssh_config_content_with_dir(
     });
 
     for line in content.lines() {
-        let trimmed_line = line.trim();
-        if trimmed_line.is_empty() || trimmed_line.starts_with('#') {
-            continue;
-        }
-
-        let (key, value) = if let Some(eq_pos) = trimmed_line.find('=') {
-            (
-                trimmed_line[..eq_pos].trim(),
-                trimmed_line[eq_pos + 1..].trim(),
-            )
-        } else if let Some(space_pos) = trimmed_line.find(char::is_whitespace) {
-            (
-                trimmed_line[..space_pos].trim(),
-                trimmed_line[space_pos..].trim(),
-            )
-        } else {
+        let Some((key, mut args)) = split_line(line) else {
             continue;
         };
+        let value = args[0].clone();
+        let block = |patterns| Block {
+            patterns,
+            ..Default::default()
+        };
 
-        match key.to_ascii_lowercase().as_str() {
+        match key.as_str() {
             "host" => {
-                if let Some(b) = current.take() {
-                    blocks.push(b);
-                }
-                current = Some(Block {
-                    patterns: value.split_whitespace().map(|s| s.to_string()).collect(),
-                    hostname: None,
-                    user: None,
-                    port: None,
-                    identity_files: Vec::new(),
-                    proxy_jump: None,
-                    identities_only: None,
-                });
+                blocks.extend(current.replace(block(std::mem::take(&mut args))));
             }
             "match" => {
-                if let Some(b) = current.take() {
-                    blocks.push(b);
-                }
-                if value.trim().eq_ignore_ascii_case("all") {
-                    current = Some(Block {
-                        patterns: vec!["*".to_string()],
-                        hostname: None,
-                        user: None,
-                        port: None,
-                        identity_files: Vec::new(),
-                        proxy_jump: None,
-                        identities_only: None,
-                    });
+                blocks.extend(current.take());
+                if args.len() == 1 && value.eq_ignore_ascii_case("all") {
+                    current = Some(block(vec!["*".to_string()]));
                 } else {
                     tracing::warn!(
                         "Unsupported Match directive '{}'; skipping block",
-                        trimmed_line
+                        line.trim()
                     );
-                    current = None;
                 }
             }
             "include" => {
-                // An Include inside a Host block does not end that block (OpenSSH):
-                // later lines still apply to it, after the included blocks.
-                let continuation = current.as_ref().map(|b| b.patterns.clone());
-                if let Some(b) = current.take() {
-                    blocks.push(b);
+                // An Include in a skipped `Match` block is skipped with it.
+                // Otherwise it does not end the current block (OpenSSH): later
+                // lines still apply to it, after the included blocks.
+                let Some(patterns) = current.as_ref().map(|b| b.patterns.clone()) else {
+                    continue;
+                };
+                blocks.extend(current.take());
+                for path in &args {
+                    blocks.extend(include_blocks(
+                        path,
+                        base_dir,
+                        depth,
+                        Some(patterns.clone()),
+                    ));
                 }
-                blocks.extend(include_blocks(value, base_dir, depth, continuation.clone()));
-                current = continuation.map(|patterns| Block {
-                    patterns,
-                    ..Default::default()
-                });
+                current = Some(block(patterns));
             }
-            "hostname" => {
-                if let Some(b) = current.as_mut() {
-                    if b.hostname.is_none() {
-                        b.hostname = Some(value.to_string());
+            _ => {
+                let Some(b) = current.as_mut() else {
+                    continue;
+                };
+                match key.as_str() {
+                    "hostname" => {
+                        b.hostname.get_or_insert(value);
                     }
-                }
-            }
-            "user" => {
-                if let Some(b) = current.as_mut() {
-                    if b.user.is_none() {
-                        b.user = Some(value.to_string());
+                    "user" => {
+                        b.user.get_or_insert(value);
                     }
-                }
-            }
-            "port" => {
-                if let Some(b) = current.as_mut() {
-                    if b.port.is_none() {
-                        b.port = value.parse().ok();
+                    "port" => b.port = b.port.or_else(|| value.parse().ok()),
+                    "identityfile" => b.identity_files.push(value),
+                    "identitiesonly" => {
+                        b.identities_only
+                            .get_or_insert(value.eq_ignore_ascii_case("yes"));
                     }
-                }
-            }
-            "identityfile" => {
-                if let Some(b) = current.as_mut() {
-                    b.identity_files.push(value.to_string());
-                }
-            }
-            "identitiesonly" => {
-                if let Some(b) = current.as_mut() {
-                    if b.identities_only.is_none() {
-                        b.identities_only = Some(value.eq_ignore_ascii_case("yes"));
+                    "proxyjump" => {
+                        // Single hop: the first of a comma-separated chain.
+                        let first = value.split(',').next().unwrap_or_default();
+                        b.proxy_jump.get_or_insert(first.to_string());
                     }
+                    _ => {}
                 }
             }
-            "proxyjump" => {
-                if let Some(b) = current.as_mut() {
-                    if b.proxy_jump.is_none() {
-                        let first_hop = value.split(',').next().unwrap_or(value).trim().to_string();
-                        b.proxy_jump = Some(first_hop);
-                    }
-                }
-            }
-            _ => {}
         }
     }
     if let Some(b) = current.take() {
@@ -473,6 +547,66 @@ pub fn resolve_host(alias: &str) -> Result<ResolvedHostConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B95: expected values are what `ssh -G` prints for the same file.
+    #[test]
+    fn resolves_like_ssh_g() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("one"), "Host *\n User scoped\n").unwrap();
+        std::fs::write(dir.path().join("two"), "Host two\n Port 2022\n").unwrap();
+        let text = [
+            "Host pct",
+            " HostName %h.example.invalid",
+            " Port 2200 # custom",
+            " User alice # login",
+            "Host quoted",
+            " User=\"al ice\"",
+            " HostName=%%x",
+            "Host nojump",
+            " ProxyJump none",
+            "Host nojump",
+            " ProxyJump later",
+            "Host inc",
+            " Include one two",
+            "Host plain two",
+            " HostName real",
+            "Match host other exec \"test x = x\"",
+            " User root",
+        ]
+        .join("\n");
+        let config = parse_ssh_config_content_with_dir(
+            &text,
+            Some(dir.path()),
+            0,
+            Some(vec!["*".to_string()]),
+        )
+        .unwrap();
+        let me = whoami::username();
+        for (alias, host, user, port) in [
+            ("pct", "pct.example.invalid", "alice", 2200),
+            ("quoted", "%x", "al ice", 22),
+            ("inc", "inc", "scoped", 22),
+            ("plain", "real", me.as_str(), 22),
+            // `two`'s block was included under `Host inc`, so it stays there.
+            ("two", "real", me.as_str(), 22),
+        ] {
+            let r = config.query(alias);
+            assert_eq!(
+                (r.hostname.as_str(), r.user.as_str(), r.port),
+                (host, user, port),
+                "{alias}"
+            );
+        }
+        assert_eq!(config.query("nojump").proxy_jump, None);
+
+        let jump = config.resolve_jump("bob@pct:2222");
+        assert_eq!(
+            (jump.hostname.as_str(), jump.user.as_str(), jump.port),
+            ("pct.example.invalid", "bob", 2222)
+        );
+        let v6 = config.resolve_jump("ssh://[::1]:23");
+        assert_eq!((v6.hostname.as_str(), v6.port), ("::1", 23));
+    }
 
     #[test]
     fn identity_files_accumulate_host_then_wildcard_deduped() {
