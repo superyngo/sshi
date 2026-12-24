@@ -521,7 +521,11 @@ impl RusshSessionPool {
         let home = self.home_dir(&host.ssh_host, host.shell, timeout).await?;
         let rename = self.rename_channel(&host.ssh_host, timeout).await?;
         let resolved = crate::host::sftp::resolve_remote_path(remote_path, &home);
-        if let Some(dir) = std::path::Path::new(&resolved).parent() {
+        let (dest, old_mode) = crate::host::sftp::follow_links(&sftp, &resolved, timeout).await?;
+        let mode = (host.shell == ShellType::Sh)
+            .then(|| attrs.mode.or(old_mode).or(attrs.source_mode))
+            .flatten();
+        if let Some(dir) = std::path::Path::new(&dest).parent() {
             let dir = dir.to_string_lossy().into_owned();
             let first = !dir.is_empty()
                 && self

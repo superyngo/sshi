@@ -101,7 +101,13 @@ pub async fn cp_core(
             let mut errors: Vec<String> = Vec::new();
             for t in &transfers {
                 match sessions
-                    .upload(&task_host, &t.local, &t.remote, timeout)
+                    .upload(
+                        &task_host,
+                        &t.local,
+                        &t.remote,
+                        attrs_for(&t.local),
+                        timeout,
+                    )
                     .await
                 {
                     Ok(()) => copied += 1,

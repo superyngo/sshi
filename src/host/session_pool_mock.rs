@@ -332,7 +332,9 @@ mod tests {
         let local = tmp.path().join("src.txt");
         std::fs::write(&local, b"x").unwrap();
         let h = host_entry("h1");
-        mock.upload(&h, &local, "/remote/path", 1).await.unwrap();
+        mock.upload(&h, &local, "/remote/path", Default::default(), 1)
+            .await
+            .unwrap();
         let ups = mock.uploads();
         assert_eq!(ups.len(), 1);
         assert_eq!(ups[0].0, "h1");
