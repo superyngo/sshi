@@ -27,6 +27,13 @@ use super::super::components::popup::{content_rect, fixed_centered_rect};
 use super::super::components::shared;
 use super::super::components::viewport::Viewport;
 use super::super::theme::Theme;
+mod entry_form;
+mod list_editor;
+
+pub use entry_form::{EntryFormKind, EntryFormState};
+use list_editor::*;
+pub use list_editor::{DirectEdit, GroupPickerState, VecEditorState};
+
 use super::config_schema::{
     apply_check, apply_host, apply_settings, apply_sync, check_fields, host_fields,
     parse_bracket_list, settings_fields, sync_fields, FieldDescriptor, FieldKind,
@@ -62,135 +69,6 @@ pub struct CollapsedSections {
 
 // FieldKind, FieldDescriptor, and CHECK_ENABLED_OPTIONS now live in
 // `super::config_schema` (the unified field schema).
-
-// ── Entry form state (Case B) ─────────────────────────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EntryFormKind {
-    Host,
-    Check,
-    Sync,
-}
-
-#[derive(Debug)]
-pub struct EntryFormState {
-    pub kind: EntryFormKind,
-    pub edit_index: Option<usize>,
-    pub fields: Vec<FieldDescriptor>,
-    pub field_vp: Viewport,
-    pub active_input: Option<usize>,
-    pub input: InputField,
-    pub vec_editor: Option<VecEditorState>,
-    pub group_picker: Option<GroupPickerState>,
-    pub dirty: bool,
-}
-
-#[derive(Debug)]
-pub struct VecEditorState {
-    pub field_index: usize,
-    pub items: Vec<String>,
-    pub vp: Viewport,
-    pub input: InputField,
-    pub input_active: bool,
-}
-
-#[derive(Debug)]
-pub struct GroupPickerState {
-    pub field_index: usize,
-    pub available: Vec<String>,
-    pub checked: Vec<bool>,
-    pub vp: Viewport,
-    pub descriptions: Vec<String>, // empty = no descriptions shown
-    pub allow_add: bool,
-    pub add_input: InputField,
-    pub add_input_active: bool,
-}
-
-// New direct sub-popup states (Step 1)
-#[derive(Debug, Clone)]
-pub struct DirectVecEditorState {
-    pub field_index: usize,
-    pub sidebar_item: SidebarItem,
-    pub field_key: String,
-    pub items: Vec<String>,
-    pub vp: Viewport,
-    pub input: InputField,
-    pub input_active: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct DirectGroupPickerState {
-    pub field_index: usize,
-    pub sidebar_item: SidebarItem,
-    pub field_key: String,
-    pub available: Vec<String>,
-    pub checked: Vec<bool>,
-    /// Per-row description shown next to each option. Empty = no descriptions
-    /// (matches groups-mode picker; Check.enabled mode populates it from
-    /// `CHECK_ENABLED_OPTIONS`).
-    pub descriptions: Vec<String>,
-    /// `false` for fixed catalogs (e.g. `CheckEnabled`); `a` is a no-op then.
-    pub allow_add: bool,
-    pub vp: Viewport,
-    pub add_input: InputField,
-    pub add_input_active: bool,
-}
-
-impl EntryFormState {
-    pub fn new_host(template: &HostEntry) -> Self {
-        let fields = host_fields(template);
-        let count = fields.len();
-        let mut vp = Viewport::new();
-        vp.set_dims(count, 0);
-        Self {
-            kind: EntryFormKind::Host,
-            edit_index: None,
-            fields,
-            field_vp: vp,
-            active_input: None,
-            input: InputField::new(""),
-            vec_editor: None,
-            group_picker: None,
-            dirty: false,
-        }
-    }
-
-    pub fn new_check(template: &CheckEntry) -> Self {
-        let fields = check_fields(template);
-        let count = fields.len();
-        let mut vp = Viewport::new();
-        vp.set_dims(count, 0);
-        Self {
-            kind: EntryFormKind::Check,
-            edit_index: None,
-            fields,
-            field_vp: vp,
-            active_input: None,
-            input: InputField::new(""),
-            vec_editor: None,
-            group_picker: None,
-            dirty: false,
-        }
-    }
-
-    pub fn new_sync(template: &SyncEntry) -> Self {
-        let fields = sync_fields(template);
-        let count = fields.len();
-        let mut vp = Viewport::new();
-        vp.set_dims(count, 0);
-        Self {
-            kind: EntryFormKind::Sync,
-            edit_index: None,
-            fields,
-            field_vp: vp,
-            active_input: None,
-            input: InputField::new(""),
-            vec_editor: None,
-            group_picker: None,
-            dirty: false,
-        }
-    }
-}
 
 // ── Confirm dialog state ──────────────────────────────────────────────────
 
@@ -243,8 +121,8 @@ pub struct ConfigTabState {
     /// Rows the open list editor / picker got on the last frame.
     editor_list_height: std::cell::Cell<usize>,
     // direct popups
-    pub direct_vec_editor: Option<DirectVecEditorState>,
-    pub direct_group_picker: Option<DirectGroupPickerState>,
+    pub direct_vec_editor: Option<DirectEdit<VecEditorState>>,
+    pub direct_group_picker: Option<DirectEdit<GroupPickerState>>,
 }
 
 /// Identity of a sidebar entry across config reloads (B4).
@@ -364,7 +242,7 @@ impl ConfigTabState {
             }
         }
         if let Some(dve) = self.direct_vec_editor.as_ref() {
-            snap.direct_vec_idx = Some(dve.vp.selected);
+            snap.direct_vec_idx = Some(dve.editor.vp.selected);
         }
         snap
     }
@@ -416,9 +294,9 @@ impl ConfigTabState {
             }
         }
         if let (Some(dve), Some(didx)) = (self.direct_vec_editor.as_mut(), snap.direct_vec_idx) {
-            let ilen = dve.items.len();
-            dve.vp.selected = clamp(didx, ilen);
-            dve.vp.set_dims(ilen, dve.vp.visible_height);
+            let ilen = dve.editor.items.len();
+            dve.editor.vp.selected = clamp(didx, ilen);
+            dve.editor.vp.set_dims(ilen, dve.editor.vp.visible_height);
         }
     }
 
@@ -660,7 +538,7 @@ impl ConfigTabState {
             || self
                 .direct_vec_editor
                 .as_ref()
-                .is_some_and(|e| e.input_active)
+                .is_some_and(|e| e.editor.input_active)
             || form.is_some_and(|f| {
                 f.active_input.is_some() || f.vec_editor.as_ref().is_some_and(|e| e.input_active)
             })
@@ -671,7 +549,7 @@ impl ConfigTabState {
         let form = self.entry_form.as_ref();
         self.direct_group_picker
             .as_ref()
-            .is_some_and(|p| p.add_input_active)
+            .is_some_and(|p| p.editor.add_input_active)
             || form
                 .and_then(|f| f.group_picker.as_ref())
                 .is_some_and(|p| p.add_input_active)
@@ -848,82 +726,26 @@ impl ConfigTabState {
                             self.mark_dirty(config);
                             return true;
                         }
-                        match &f.kind {
-                            FieldKind::VecString
-                            | FieldKind::VecCheckPath
-                            | FieldKind::CheckEnabled => {
-                                // Direct sub-popup. Three modes:
-                                //   - CheckEnabled  → group picker over fixed CHECK_ENABLED_OPTIONS
-                                //   - VecString/groups → group picker over collect_known_groups
-                                //   - anything else → free-text vec editor
-                                let field_key = f.key.clone();
-                                let current_val = f.display_value.clone();
-                                let sidebar_item = self.items[self.sidebar_vp.selected].clone();
-                                let field_index = self.field_vp.selected;
-                                let current = parse_bracket_list(&current_val);
-                                match f.kind {
-                                    FieldKind::CheckEnabled => {
-                                        let available: Vec<String> = CHECK_ENABLED_OPTIONS
-                                            .iter()
-                                            .map(|(k, _)| (*k).to_string())
-                                            .collect();
-                                        let descriptions: Vec<String> = CHECK_ENABLED_OPTIONS
-                                            .iter()
-                                            .map(|(_, d)| (*d).to_string())
-                                            .collect();
-                                        let checked: Vec<bool> =
-                                            available.iter().map(|a| current.contains(a)).collect();
-                                        let mut vp = Viewport::new();
-                                        vp.set_dims(available.len(), 0);
-                                        self.direct_group_picker = Some(DirectGroupPickerState {
-                                            field_index,
-                                            sidebar_item,
-                                            field_key,
-                                            available,
-                                            checked,
-                                            descriptions,
-                                            allow_add: false,
-                                            vp,
-                                            add_input: InputField::new(""),
-                                            add_input_active: false,
-                                        });
-                                    }
-                                    FieldKind::VecString if field_key == "groups" => {
-                                        let (available, checked) =
-                                            collect_known_groups(config, &current);
-                                        let mut vp = Viewport::new();
-                                        vp.set_dims(available.len(), 0);
-                                        self.direct_group_picker = Some(DirectGroupPickerState {
-                                            field_index,
-                                            sidebar_item,
-                                            field_key,
-                                            available,
-                                            checked,
-                                            descriptions: vec![],
-                                            allow_add: true,
-                                            vp,
-                                            add_input: InputField::new(""),
-                                            add_input_active: false,
-                                        });
-                                    }
-                                    _ => {
-                                        let items = current;
-                                        let mut vp = Viewport::new();
-                                        vp.set_dims(items.len(), 0);
-                                        self.direct_vec_editor = Some(DirectVecEditorState {
-                                            field_index,
-                                            sidebar_item,
-                                            field_key,
-                                            items,
-                                            vp,
-                                            input: InputField::new(""),
-                                            input_active: false,
-                                        });
-                                    }
+                        if let Some(editor) = open_field_editor(self.field_vp.selected, f, config) {
+                            let sidebar_item = self.items[self.sidebar_vp.selected].clone();
+                            let field_key = f.key.clone();
+                            match editor {
+                                FieldEditor::List(editor) => {
+                                    self.direct_vec_editor = Some(DirectEdit {
+                                        sidebar_item,
+                                        field_key,
+                                        editor,
+                                    });
                                 }
-                                return true;
+                                FieldEditor::Picker(editor) => {
+                                    self.direct_group_picker = Some(DirectEdit {
+                                        sidebar_item,
+                                        field_key,
+                                        editor,
+                                    });
+                                }
                             }
-                            _ => {}
+                            return true;
                         }
                     }
                     self.activate_inline_edit(config)
@@ -1102,189 +924,6 @@ impl ConfigTabState {
         Ok(())
     }
 
-    fn handle_entry_form_key(&mut self, key: KeyEvent, config: &mut AppConfig) -> bool {
-        // Confirm dialog overlays the form — route to it first.
-        if self.confirm.is_some() {
-            return self.handle_confirm_key(key);
-        }
-
-        // Sub-editors inside the form share their key map and Esc rule with
-        // the direct popups (`list_editor_key` / `picker_key`, B46).
-        let height = self.editor_list_height.get();
-        if let Some(mut ve) = self.entry_form.as_mut().and_then(|f| f.vec_editor.take()) {
-            let outcome = list_editor_key(&mut ve, key, height);
-            if let Some(form) = self.entry_form.as_mut() {
-                match outcome {
-                    EditorOutcome::Continue => form.vec_editor = Some(ve),
-                    EditorOutcome::Commit(display) => {
-                        form.fields[ve.field_index].display_value = display;
-                        form.dirty = true;
-                    }
-                    EditorOutcome::Cancel => {}
-                }
-            }
-            return true;
-        }
-        if let Some(mut gp) = self.entry_form.as_mut().and_then(|f| f.group_picker.take()) {
-            let outcome = picker_key(&mut gp, key, height);
-            if let Some(form) = self.entry_form.as_mut() {
-                match outcome {
-                    EditorOutcome::Continue => form.group_picker = Some(gp),
-                    EditorOutcome::Commit(display) => {
-                        form.fields[gp.field_index].display_value = display;
-                        form.dirty = true;
-                    }
-                    EditorOutcome::Cancel => {}
-                }
-            }
-            return true;
-        }
-
-        let Some(form) = self.entry_form.as_mut() else {
-            return false;
-        };
-
-        if let Some(idx) = form.active_input {
-            let is_cancel = key.code == KeyCode::Esc;
-            form.input.handle_key(key);
-            if form.input.mode == InputMode::Normal {
-                form.fields[idx].display_value = form.input.value.clone();
-                if !is_cancel {
-                    form.dirty = true;
-                }
-                form.active_input = None;
-            }
-            return true;
-        }
-
-        // The field list's real on-screen height (set by `render_entry_form`)
-        // so the cursor scrolls with the list instead of pinning to the top.
-        let rows = form.fields.len();
-        form.field_vp.set_dims(rows, self.form_list_height.get());
-        match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
-                form.field_vp.move_up();
-                true
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                form.field_vp.move_down();
-                true
-            }
-            KeyCode::Char(' ') => {
-                // Space cycles any option field (Bool, ShellEnum,
-                // Enum); Left/Right are left free for navigation.
-                let idx = form.field_vp.selected;
-                if idx < form.fields.len() && form.fields[idx].editable {
-                    if let Some(new_val) =
-                        cycle_option_value(&form.fields[idx].kind, &form.fields[idx].display_value)
-                    {
-                        form.fields[idx].display_value = new_val;
-                        form.dirty = true;
-                        return true;
-                    }
-                }
-                false
-            }
-            KeyCode::Char('e') | KeyCode::Enter => {
-                let idx = form.field_vp.selected;
-                if idx < form.fields.len() {
-                    let field = &form.fields[idx];
-                    if field.editable {
-                        if let Some(new_val) = cycle_option_value(&field.kind, &field.display_value)
-                        {
-                            form.fields[idx].display_value = new_val;
-                            form.dirty = true;
-                            return true;
-                        }
-                        match &field.kind {
-                            FieldKind::CheckEnabled => {
-                                let current = parse_bracket_list(&form.fields[idx].display_value);
-                                let available: Vec<String> = CHECK_ENABLED_OPTIONS
-                                    .iter()
-                                    .map(|(k, _)| k.to_string())
-                                    .collect();
-                                let checked: Vec<bool> =
-                                    available.iter().map(|k| current.contains(k)).collect();
-                                let mut vp = Viewport::new();
-                                vp.set_dims(available.len(), 0);
-                                form.group_picker = Some(GroupPickerState {
-                                    field_index: idx,
-                                    available,
-                                    checked,
-                                    vp,
-                                    descriptions: CHECK_ENABLED_OPTIONS
-                                        .iter()
-                                        .map(|(_, d)| d.to_string())
-                                        .collect(),
-                                    allow_add: false,
-                                    add_input: InputField::new(""),
-                                    add_input_active: false,
-                                });
-                            }
-                            FieldKind::VecString | FieldKind::VecCheckPath => {
-                                if field.key == "groups" {
-                                    let current =
-                                        parse_bracket_list(&form.fields[idx].display_value);
-                                    let (available, checked) =
-                                        collect_known_groups(config, &current);
-                                    let mut vp = Viewport::new();
-                                    vp.set_dims(available.len(), 0);
-                                    form.group_picker = Some(GroupPickerState {
-                                        field_index: idx,
-                                        available,
-                                        checked,
-                                        vp,
-                                        descriptions: vec![],
-                                        allow_add: true,
-                                        add_input: InputField::new(""),
-                                        add_input_active: false,
-                                    });
-                                } else {
-                                    let items = parse_bracket_list(&field.display_value);
-                                    let mut ve = VecEditorState {
-                                        field_index: idx,
-                                        items,
-                                        vp: Viewport::new(),
-                                        input: InputField::new(""),
-                                        input_active: false,
-                                    };
-                                    ve.vp.set_dims(ve.items.len(), 0);
-                                    form.vec_editor = Some(ve);
-                                }
-                            }
-                            _ => {
-                                let raw = strip_unit(&field.kind, &field.display_value);
-                                form.input = InputField::new(&raw);
-                                form.input.activate();
-                                form.active_input = Some(idx);
-                            }
-                        }
-                    }
-                }
-                true
-            }
-            KeyCode::Char('s') => {
-                // commit_entry_form already marks dirty (sets pending_save +
-                // captures snapshot) and takes self.entry_form.
-                self.commit_entry_form(config);
-                true
-            }
-            KeyCode::Esc => {
-                if form.dirty {
-                    self.confirm = Some(ConfirmState {
-                        prompt: "Discard unsaved changes?".to_string(),
-                        action: ConfirmAction::DiscardDirty,
-                        hints: "[y/Enter] Yes   [n/Esc] No",
-                    });
-                } else {
-                    self.entry_form = None;
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-
     fn handle_confirm_key(&mut self, key: KeyEvent) -> bool {
         // A bare Enter must not delete an entry (B79): delete takes `y` only.
         let enter_confirms = !matches!(
@@ -1320,152 +959,6 @@ impl ConfigTabState {
         true
     }
 
-    /// Validate the name of the open Check/Sync entry form. Returns an error
-    /// message if the name is empty or collides with another entry of the same
-    /// kind. Hosts already require a name elsewhere and are not checked here.
-    fn validate_entry_name(&self, config: &AppConfig) -> Option<String> {
-        let form = self.entry_form.as_ref()?;
-        let (kind_label, existing): (&str, Vec<&str>) = match form.kind {
-            EntryFormKind::Check => (
-                "[[check]]",
-                config
-                    .check
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| Some(*i) != form.edit_index)
-                    .filter_map(|(_, c)| c.name.as_deref())
-                    .collect(),
-            ),
-            EntryFormKind::Sync => (
-                "[[sync]]",
-                config
-                    .sync
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| Some(*i) != form.edit_index)
-                    .filter_map(|(_, s)| s.name.as_deref())
-                    .collect(),
-            ),
-            EntryFormKind::Host => return None,
-        };
-        let name = form
-            .fields
-            .iter()
-            .find(|f| f.key == "name")
-            .map(|f| f.display_value.trim())
-            .unwrap_or("");
-        if name.is_empty() {
-            return Some(format!("{kind_label} name cannot be empty."));
-        }
-        if existing.iter().any(|n| n.trim() == name) {
-            return Some(format!("{kind_label} name '{name}' is already in use."));
-        }
-        None
-    }
-
-    fn commit_entry_form(&mut self, config: &mut AppConfig) {
-        // Check/Sync names are keys (used for name-based selection): reject empty
-        // or duplicate names before committing. The form stays open so the user
-        // can fix the name; the error is drained into the shared banner.
-        if let Some(err) = self.validate_entry_name(config) {
-            self.pending_error = Some(err);
-            return;
-        }
-        // Snapshot BEFORE any state mutation. After this point the entry form
-        // closes and the sidebar/field viewports get rebuilt; capturing later
-        // would lose the user's cursor position.
-        if self.entry_form.is_none() {
-            return;
-        }
-        self.mark_dirty(config);
-        let Some(form) = self.entry_form.take() else {
-            return;
-        };
-        // Single dispatch: feed every form field through the unified apply().
-        // Same code path as right-panel inline edits.
-        match form.kind {
-            EntryFormKind::Host => {
-                let mut h = if let Some(idx) = form.edit_index {
-                    (*config.host[idx]).clone()
-                } else {
-                    HostEntry {
-                        name: String::new(),
-                        ssh_host: String::new(),
-                        shell: ShellType::Sh,
-                        groups: vec![],
-                        proxy_jump: None,
-                    }
-                };
-                for f in &form.fields {
-                    apply_host(&mut h, &f.key, &f.display_value);
-                }
-                if let Some(idx) = form.edit_index {
-                    config.host[idx] = Arc::new(h);
-                } else {
-                    config.host.push(Arc::new(h));
-                }
-            }
-            EntryFormKind::Check => {
-                let mut c = if let Some(idx) = form.edit_index {
-                    config.check[idx].clone()
-                } else {
-                    CheckEntry {
-                        name: None,
-                        id: generate_entry_id("check"),
-                        enabled: vec![],
-                        path: vec![],
-                    }
-                };
-                for f in &form.fields {
-                    apply_check(&mut c, &f.key, &f.display_value);
-                }
-                if let Some(idx) = form.edit_index {
-                    config.check[idx] = c;
-                } else {
-                    config.check.push(c);
-                }
-            }
-            EntryFormKind::Sync => {
-                let mut s = if let Some(idx) = form.edit_index {
-                    config.sync[idx].clone()
-                } else {
-                    SyncEntry {
-                        name: None,
-                        id: generate_entry_id("sync"),
-                        paths: vec![],
-                        recursive: false,
-                        mode: None,
-                        source: None,
-                    }
-                };
-                for f in &form.fields {
-                    apply_sync(&mut s, &f.key, &f.display_value);
-                }
-                if let Some(idx) = form.edit_index {
-                    config.sync[idx] = s;
-                } else {
-                    config.sync.push(s);
-                }
-            }
-        }
-        // A freshly added entry must be visible — expand its section so the
-        // new row isn't hidden by a prior collapse.
-        if form.edit_index.is_none() {
-            match form.kind {
-                EntryFormKind::Host => self.collapsed.hosts = false,
-                EntryFormKind::Check => self.collapsed.checks = false,
-                EntryFormKind::Sync => self.collapsed.syncs = false,
-            }
-        }
-        // Rebuild sidebar items but preserve viewport selections (clamp later
-        // in restore_selection). `mark_dirty` above already captured the
-        // pre-rebuild indices into pending_restore_snapshot.
-        let items = build_sidebar_items(config, &self.collapsed);
-        self.items = items;
-        self.sidebar_vp
-            .set_dims(self.items.len(), self.sidebar_vp.visible_height);
-    }
-
     pub fn execute_delete(&mut self, config: &mut AppConfig, kind: EntryFormKind, index: usize) {
         self.mark_dirty(config);
         match kind {
@@ -1489,73 +982,6 @@ impl ConfigTabState {
         self.items = items;
         self.sidebar_vp
             .set_dims(self.items.len(), self.sidebar_vp.visible_height);
-    }
-
-    pub fn start_add_entry(&mut self, kind: EntryFormKind) {
-        let form = match kind {
-            EntryFormKind::Host => EntryFormState::new_host(&HostEntry {
-                name: String::new(),
-                ssh_host: String::new(),
-                shell: ShellType::Sh,
-                groups: vec![],
-                proxy_jump: None,
-            }),
-            EntryFormKind::Check => EntryFormState::new_check(&CheckEntry {
-                name: None,
-                id: generate_entry_id("check"),
-                enabled: vec![],
-                path: vec![],
-            }),
-            EntryFormKind::Sync => EntryFormState::new_sync(&SyncEntry {
-                name: None,
-                id: generate_entry_id("sync"),
-                paths: vec![],
-                recursive: false,
-                mode: None,
-                source: None,
-            }),
-        };
-        self.entry_form = Some(form);
-    }
-
-    pub fn start_edit_entry(&mut self, config: &AppConfig) {
-        let item = match self.items.get(self.sidebar_vp.selected) {
-            Some(i) => i.clone(),
-            None => return,
-        };
-        let form = match item {
-            SidebarItem::Host(i) => {
-                if let Some(h) = config.host.get(i) {
-                    let mut f = EntryFormState::new_host(h);
-                    f.edit_index = Some(i);
-                    Some(f)
-                } else {
-                    None
-                }
-            }
-            SidebarItem::Check(i) => {
-                if let Some(c) = config.check.get(i) {
-                    let mut f = EntryFormState::new_check(c);
-                    f.edit_index = Some(i);
-                    Some(f)
-                } else {
-                    None
-                }
-            }
-            SidebarItem::Sync(i) => {
-                if let Some(s) = config.sync.get(i) {
-                    let mut f = EntryFormState::new_sync(s);
-                    f.edit_index = Some(i);
-                    Some(f)
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        if let Some(form) = form {
-            self.entry_form = Some(form);
-        }
     }
 
     /// Navigate the sidebar to a specific entry (expanding its section if
@@ -1754,11 +1180,11 @@ impl ConfigTabState {
                 None
             }
             List::DirectVec => {
-                pick(&mut self.direct_vec_editor.as_mut()?.vp, idx);
+                pick(&mut self.direct_vec_editor.as_mut()?.editor.vp, idx);
                 None
             }
             List::DirectPicker => {
-                pick(&mut self.direct_group_picker.as_mut()?.vp, idx);
+                pick(&mut self.direct_group_picker.as_mut()?.editor.vp, idx);
                 Some(KeyCode::Char(' '))
             }
             List::ViewResult | List::MemberPicker => None,
@@ -1769,234 +1195,6 @@ impl ConfigTabState {
         self.reload_banner_until
             .map(|t| std::time::Instant::now() < t)
             .unwrap_or(false)
-    }
-
-    fn render_entry_form(
-        &self,
-        area: Rect,
-        frame: &mut Frame,
-        theme: &Theme,
-        form: &EntryFormState,
-        hits: &HitMap,
-    ) {
-        // Plain field list: size to the fields + blank + hint row; a nested
-        // picker / list editor keeps the larger fixed share.
-        let popup_area = if form.group_picker.is_none() && form.vec_editor.is_none() {
-            content_rect(66, form.fields.len() + 2, area)
-        } else {
-            content_rect(66, area.height as usize * 7 / 10, area)
-        };
-        frame.render_widget(Clear, popup_area);
-
-        let title = match form.kind {
-            EntryFormKind::Host => " Add/Edit Host ",
-            EntryFormKind::Check => " Add/Edit Check ",
-            EntryFormKind::Sync => " Add/Edit Sync ",
-        };
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.accent_config))
-            .title(title);
-        let inner = block.inner(popup_area);
-        frame.render_widget(block, popup_area);
-        hits.push(popup_area, Hit::Inert);
-
-        let visible_h = inner.height as usize;
-        // The field list shares the popup with a blank + hint row at the
-        // bottom; key handling reads this height back (B46).
-        let list_h = visible_h.saturating_sub(2);
-        self.form_list_height.set(list_h);
-        let count = form.fields.len();
-        let mut vp = form.field_vp.clone();
-        vp.set_dims(count, list_h);
-
-        let (start, end) = vp.visible_range();
-
-        let mut lines: Vec<Line> = Vec::new();
-
-        if let Some(ref gp) = form.group_picker {
-            let picker_title = if gp.descriptions.is_empty() {
-                "  Pick groups  (Space:toggle  a:add  Enter/s:apply  Esc:cancel)".to_string()
-            } else {
-                format!(
-                    "  Editing: {}  (Space:toggle  Enter/s:apply  Esc:cancel)",
-                    form.fields[gp.field_index].key
-                )
-            };
-            lines.push(Line::from(Span::styled(
-                picker_title,
-                Style::default().fg(theme.warning),
-            )));
-            lines.push(Line::from(""));
-
-            let gp_visible_h = visible_h.saturating_sub(5);
-            self.editor_list_height.set(gp_visible_h);
-            let mut gp_vp = gp.vp.clone();
-            gp_vp.set_dims(gp.available.len(), gp_visible_h);
-            let (s0, s1) = gp_vp.visible_range();
-            hits.rows(
-                List::FormPicker,
-                list_rect(inner, 2, gp_visible_h),
-                s0,
-                s1 - s0,
-            );
-            if gp.available.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    "  (no known groups — define groups on hosts first)",
-                    Style::default().fg(theme.inactive),
-                )));
-            } else {
-                for (rel, group) in gp_vp.visible_slice(&gp.available).iter().enumerate() {
-                    let abs = gp_vp.scroll_y + rel;
-                    let is_sel = abs == gp_vp.selected;
-                    let checked = gp.checked.get(abs).copied().unwrap_or(false);
-                    let mark = if checked { "◉" } else { "○" };
-                    let style = if is_sel {
-                        Style::default()
-                            .fg(theme.accent_config)
-                            .add_modifier(Modifier::BOLD | Modifier::REVERSED)
-                    } else {
-                        Style::default()
-                    };
-                    let desc = gp.descriptions.get(abs).map(|d| d.as_str()).unwrap_or("");
-                    if desc.is_empty() {
-                        lines.push(Line::from(Span::styled(format!("  {mark} {group}"), style)));
-                    } else {
-                        let dim = Style::default().fg(theme.border_inactive);
-                        lines.push(Line::from(vec![
-                            Span::styled(format!("  {mark} {group}"), style),
-                            Span::styled(format!("  — {desc}"), dim),
-                        ]));
-                    }
-                }
-            }
-            if gp.add_input_active {
-                lines.push(Line::from(""));
-                let accent = Style::default()
-                    .fg(theme.accent_config)
-                    .add_modifier(Modifier::BOLD);
-                lines.push(input_cursor_line(
-                    &gp.add_input,
-                    Span::styled("  New group: ", accent),
-                    accent,
-                    inner.width,
-                ));
-            }
-        } else if let Some(ref ve) = form.vec_editor {
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "  Editing: {} (a:add d:del s:save Esc:cancel)",
-                    form.fields[ve.field_index].key
-                ),
-                Style::default().fg(theme.warning),
-            )));
-            lines.push(Line::from(""));
-
-            let ve_visible_h = visible_h.saturating_sub(6);
-            self.editor_list_height.set(ve_visible_h);
-            let mut ve_vp = ve.vp.clone();
-            ve_vp.set_dims(ve.items.len(), ve_visible_h);
-            let scroll_y = ve_vp.scroll_y;
-            let (s0, s1) = ve_vp.visible_range();
-            hits.rows(
-                List::FormVec,
-                list_rect(inner, 2, ve_visible_h),
-                s0,
-                s1 - s0,
-            );
-            for (rel, item) in ve_vp.visible_slice(&ve.items).iter().enumerate() {
-                let abs = scroll_y + rel;
-                let is_sel = abs == ve_vp.selected;
-                let style = if is_sel {
-                    Style::default()
-                        .fg(theme.accent_config)
-                        .add_modifier(Modifier::BOLD | Modifier::REVERSED)
-                } else {
-                    Style::default()
-                };
-                let prefix = if is_sel { "▶ " } else { "  " };
-                lines.push(Line::from(Span::styled(format!("{prefix}{item}"), style)));
-            }
-
-            if ve.items.is_empty() {
-                lines.push(Line::from(Span::styled(
-                    "  (empty)",
-                    Style::default().fg(theme.inactive),
-                )));
-            }
-
-            if ve.input_active {
-                lines.push(Line::from(""));
-                let accent = Style::default()
-                    .fg(theme.accent_config)
-                    .add_modifier(Modifier::BOLD);
-                lines.push(input_cursor_line(
-                    &ve.input,
-                    Span::styled("  New: ", accent),
-                    accent,
-                    inner.width,
-                ));
-            }
-        } else {
-            hits.rows(
-                List::FormFields,
-                list_rect(inner, 0, list_h),
-                start,
-                end - start,
-            );
-            for rel in 0..(end - start) {
-                let abs = start + rel;
-                if abs >= form.fields.len() {
-                    break;
-                }
-                let field = &form.fields[abs];
-                let is_sel = abs == vp.selected;
-                let is_editing = form.active_input == Some(abs);
-
-                let key_style = if is_sel {
-                    Style::default()
-                        .fg(theme.accent_config)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.inactive)
-                };
-
-                let val = if is_editing {
-                    format!("{}▏", form.input.value)
-                } else if field.display_value.is_empty() {
-                    "(none)".to_string()
-                } else {
-                    field.display_value.clone()
-                };
-                let val_style = if is_editing {
-                    Style::default()
-                        .fg(theme.accent_config)
-                        .add_modifier(Modifier::BOLD)
-                } else if is_sel {
-                    Style::default().add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default()
-                };
-
-                let prefix = if is_sel { "▶ " } else { "  " };
-                let max_w = inner.width as usize;
-                let key_str = shared::truncate(&format!("{prefix}{} = ", field.key), max_w / 3);
-                let val_str = shared::truncate(&val, max_w.saturating_sub(key_str.width()));
-
-                lines.push(Line::from(vec![
-                    Span::styled(key_str, key_style),
-                    Span::styled(val_str, val_style),
-                ]));
-            }
-        }
-
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            "  [Enter/e] Edit  [Space] Cycle option  [s] Save  [Esc] Cancel",
-            Style::default().fg(theme.inactive),
-        )));
-
-        frame.render_widget(Paragraph::new(lines), inner);
     }
 
     fn render_confirm(
@@ -2277,206 +1475,6 @@ impl ConfigTabState {
     }
 
     // --- Direct popup handlers (Step 7-9)
-
-    fn commit_direct_popup_field(
-        &mut self,
-        item: SidebarItem,
-        field_index: usize,
-        display_value: &str,
-        config: &mut AppConfig,
-    ) {
-        // `item` identifies the sidebar entry being edited. Since is_any_popup_open()
-        // blocks sidebar navigation while this popup is open, self.sidebar_vp.selected
-        // always points to the same entry as `item`. commit_inline_edit uses the
-        // viewport selection, so both paths are consistent.
-        let _ = item; // documented invariant — not needed at runtime
-                      // Snapshot BEFORE mutation; the popup will be closed by the caller
-                      // right after this returns, and save_config's reload would otherwise
-                      // wipe the field_vp cursor.
-        self.mark_dirty(config);
-        self.editing_field_index = field_index;
-        let _ = self.commit_inline_edit(display_value, config);
-    }
-
-    fn handle_direct_vec_editor_key(&mut self, key: KeyEvent, config: &mut AppConfig) -> bool {
-        let Some(mut ve) = self.direct_vec_editor.take() else {
-            return false;
-        };
-        match list_editor_key(&mut ve, key, self.editor_list_height.get()) {
-            EditorOutcome::Continue => self.direct_vec_editor = Some(ve),
-            EditorOutcome::Commit(display) => {
-                self.commit_direct_popup_field(ve.sidebar_item, ve.field_index, &display, config)
-            }
-            EditorOutcome::Cancel => {}
-        }
-        true
-    }
-
-    fn handle_direct_group_picker_key(&mut self, key: KeyEvent, config: &mut AppConfig) -> bool {
-        let Some(mut gp) = self.direct_group_picker.take() else {
-            return false;
-        };
-        match picker_key(&mut gp, key, self.editor_list_height.get()) {
-            EditorOutcome::Continue => self.direct_group_picker = Some(gp),
-            EditorOutcome::Commit(display) => {
-                self.commit_direct_popup_field(gp.sidebar_item, gp.field_index, &display, config)
-            }
-            EditorOutcome::Cancel => {}
-        }
-        true
-    }
-
-    // --- Rendering helpers for direct popups (Step 12)
-
-    fn render_direct_vec_editor(
-        &self,
-        area: Rect,
-        frame: &mut Frame,
-        theme: &Theme,
-        dve: &DirectVecEditorState,
-        hits: &HitMap,
-    ) {
-        let widest = dve.items.iter().map(|i| i.width() + 2).max().unwrap_or(0);
-        let popup_area = content_rect(widest.max(48), dve.items.len().max(1) + 4, area);
-        frame.render_widget(Clear, popup_area);
-        let title = format!(" Edit: {} ", dve.field_key);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.accent_config))
-            .title(title.as_str());
-        let inner = block.inner(popup_area);
-        frame.render_widget(block, popup_area);
-
-        let visible_h = inner.height as usize;
-        let list_h = visible_h.saturating_sub(3);
-        self.editor_list_height.set(list_h);
-        let mut vp = dve.vp.clone();
-        vp.set_dims(dve.items.len(), list_h);
-        hits.push(popup_area, Hit::Inert);
-        let (s0, s1) = vp.visible_range();
-        hits.rows(List::DirectVec, list_rect(inner, 2, list_h), s0, s1 - s0);
-        let mut lines: Vec<Line> = vec![
-            Line::from(Span::styled(
-                "  (a:add  d:del  s:save  Esc:cancel)",
-                Style::default().fg(theme.warning),
-            )),
-            Line::from(""),
-        ];
-        for (rel, item) in vp.visible_slice(&dve.items).iter().enumerate() {
-            let abs = vp.scroll_y + rel;
-            let is_sel = abs == vp.selected;
-            let style = if is_sel {
-                Style::default()
-                    .fg(theme.accent_config)
-                    .add_modifier(Modifier::BOLD | Modifier::REVERSED)
-            } else {
-                Style::default()
-            };
-            let prefix = if is_sel { "▶ " } else { "  " };
-            lines.push(Line::from(Span::styled(format!("{prefix}{item}"), style)));
-        }
-        if dve.items.is_empty() {
-            lines.push(Line::from(Span::styled(
-                "  (empty)",
-                Style::default().fg(theme.inactive),
-            )));
-        }
-        if dve.input_active {
-            lines.push(Line::from(""));
-            let accent = Style::default()
-                .fg(theme.accent_config)
-                .add_modifier(Modifier::BOLD);
-            lines.push(input_cursor_line(
-                &dve.input,
-                Span::styled("  New: ", accent),
-                accent,
-                inner.width,
-            ));
-        }
-        frame.render_widget(Paragraph::new(lines), inner);
-    }
-
-    fn render_direct_group_picker(
-        &self,
-        area: Rect,
-        frame: &mut Frame,
-        theme: &Theme,
-        dgp: &DirectGroupPickerState,
-        hits: &HitMap,
-    ) {
-        let widest = (0..dgp.available.len())
-            .map(|i| {
-                dgp.available[i].width() + 4 + dgp.descriptions.get(i).map_or(0, |d| d.width() + 2)
-            })
-            .max()
-            .unwrap_or(0);
-        let extra = if dgp.add_input_active { 4 } else { 2 };
-        let popup_area = content_rect(widest.max(54), dgp.available.len().max(1) + extra + 2, area);
-        frame.render_widget(Clear, popup_area);
-        let title = format!(" Pick: {} ", dgp.field_key);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.accent_config))
-            .title(title.as_str());
-        let inner = block.inner(popup_area);
-        frame.render_widget(block, popup_area);
-
-        let visible_h = inner.height as usize;
-        let mut vp = dgp.vp.clone();
-        let list_h = visible_h.saturating_sub(extra + 2);
-        self.editor_list_height.set(list_h);
-        vp.set_dims(dgp.available.len(), list_h);
-        hits.push(popup_area, Hit::Inert);
-        let (s0, s1) = vp.visible_range();
-        hits.rows(List::DirectPicker, list_rect(inner, 2, list_h), s0, s1 - s0);
-        let hints = if dgp.allow_add {
-            "  (Space:toggle  a:add  Enter/s:apply  Esc:cancel)"
-        } else {
-            "  (Space:toggle  Enter/s:apply  Esc:cancel)"
-        };
-        let mut lines: Vec<Line> = vec![
-            Line::from(Span::styled(hints, Style::default().fg(theme.warning))),
-            Line::from(""),
-        ];
-        if dgp.available.is_empty() {
-            lines.push(Line::from(Span::styled(
-                "  (no options)",
-                Style::default().fg(theme.inactive),
-            )));
-        } else {
-            for (rel, group) in vp.visible_slice(&dgp.available).iter().enumerate() {
-                let abs = vp.scroll_y + rel;
-                let is_sel = abs == vp.selected;
-                let checked = dgp.checked.get(abs).copied().unwrap_or(false);
-                let mark = if checked { "◉" } else { "○" };
-                let style = if is_sel {
-                    Style::default()
-                        .fg(theme.accent_config)
-                        .add_modifier(Modifier::BOLD | Modifier::REVERSED)
-                } else {
-                    Style::default()
-                };
-                let label = match dgp.descriptions.get(abs) {
-                    Some(d) if !d.is_empty() => format!("  {mark} {group}  — {d}"),
-                    _ => format!("  {mark} {group}"),
-                };
-                lines.push(Line::from(Span::styled(label, style)));
-            }
-        }
-        if dgp.add_input_active {
-            lines.push(Line::from(""));
-            let accent = Style::default()
-                .fg(theme.accent_config)
-                .add_modifier(Modifier::BOLD);
-            lines.push(input_cursor_line(
-                &dgp.add_input,
-                Span::styled("  New group: ", accent),
-                accent,
-                inner.width,
-            ));
-        }
-        frame.render_widget(Paragraph::new(lines), inner);
-    }
 }
 
 // ── Sidebar construction ─────────────────────────────────────────────────────
@@ -2563,212 +1561,6 @@ pub fn entry_label_sync(config: &AppConfig, i: usize) -> String {
 /// Raw text of the config file, `None` when it cannot be read.
 pub fn read_disk_text(config_path: Option<&std::path::Path>) -> Option<String> {
     std::fs::read_to_string(crate::config::app::resolve_path(Some(config_path?)).ok()?).ok()
-}
-
-/// What a key did in a list editor or picker. The entry-form and the
-/// direct-popup variants share one key map and one Esc rule (B46): `Esc`
-/// discards the pending changes, `s` saves (Enter too, in pickers).
-enum EditorOutcome {
-    Continue,
-    /// Close and apply this display value (`(none)` or `[a, b]`).
-    Commit(String),
-    /// Close without applying anything.
-    Cancel,
-}
-
-fn list_display(items: &[String]) -> String {
-    super::config_schema::fmt_vec(items)
-}
-
-/// The editable parts of a list editor (form `VecEditorState` or popup
-/// `DirectVecEditorState`).
-trait ListEditorParts {
-    fn parts(&mut self) -> (&mut Vec<String>, &mut Viewport, &mut InputField, &mut bool);
-}
-
-impl ListEditorParts for VecEditorState {
-    fn parts(&mut self) -> (&mut Vec<String>, &mut Viewport, &mut InputField, &mut bool) {
-        (
-            &mut self.items,
-            &mut self.vp,
-            &mut self.input,
-            &mut self.input_active,
-        )
-    }
-}
-
-impl ListEditorParts for DirectVecEditorState {
-    fn parts(&mut self) -> (&mut Vec<String>, &mut Viewport, &mut InputField, &mut bool) {
-        (
-            &mut self.items,
-            &mut self.vp,
-            &mut self.input,
-            &mut self.input_active,
-        )
-    }
-}
-
-/// Keys of a list editor: move, `a`/Enter add, `d` delete, `s` save, Esc
-/// cancel (Esc while adding cancels only the new item). `height` is the
-/// list's on-screen row count.
-fn list_editor_key(ed: &mut impl ListEditorParts, key: KeyEvent, height: usize) -> EditorOutcome {
-    let (items, vp, input, input_active) = ed.parts();
-    vp.set_dims(items.len(), height);
-    if *input_active {
-        if key.code == KeyCode::Esc {
-            *input = InputField::new("");
-            *input_active = false;
-            return EditorOutcome::Continue;
-        }
-        input.handle_key(key);
-        if input.mode == InputMode::Normal {
-            if !input.value.is_empty() {
-                items.push(std::mem::take(&mut input.value));
-                vp.set_dims(items.len(), height);
-            }
-            *input_active = false;
-        }
-        return EditorOutcome::Continue;
-    }
-    match key.code {
-        KeyCode::Up | KeyCode::Char('k') => vp.move_up(),
-        KeyCode::Down | KeyCode::Char('j') => vp.move_down(),
-        KeyCode::PageUp => vp.page_up(),
-        KeyCode::PageDown => vp.page_down(),
-        KeyCode::Home => vp.home(),
-        KeyCode::End => vp.end(),
-        KeyCode::Char('a') | KeyCode::Enter => {
-            *input = InputField::new("");
-            input.activate();
-            *input_active = true;
-        }
-        KeyCode::Char('d') => {
-            if vp.selected < items.len() {
-                items.remove(vp.selected);
-                // `set_dims` clamps the selection onto the new last row.
-                vp.set_dims(items.len(), height);
-            }
-        }
-        KeyCode::Char('s') => return EditorOutcome::Commit(list_display(items)),
-        KeyCode::Esc => return EditorOutcome::Cancel,
-        // Swallow everything else so global keys (q, ?) don't fire.
-        _ => {}
-    }
-    EditorOutcome::Continue
-}
-
-/// The editable parts of a checklist picker (form `GroupPickerState` or
-/// popup `DirectGroupPickerState`).
-struct PickerParts<'a> {
-    available: &'a mut Vec<String>,
-    checked: &'a mut Vec<bool>,
-    vp: &'a mut Viewport,
-    add_input: &'a mut InputField,
-    add_input_active: &'a mut bool,
-    allow_add: bool,
-}
-
-trait PickerFields {
-    fn parts(&mut self) -> PickerParts<'_>;
-}
-
-impl PickerFields for GroupPickerState {
-    fn parts(&mut self) -> PickerParts<'_> {
-        PickerParts {
-            available: &mut self.available,
-            checked: &mut self.checked,
-            vp: &mut self.vp,
-            add_input: &mut self.add_input,
-            add_input_active: &mut self.add_input_active,
-            allow_add: self.allow_add,
-        }
-    }
-}
-
-impl PickerFields for DirectGroupPickerState {
-    fn parts(&mut self) -> PickerParts<'_> {
-        PickerParts {
-            available: &mut self.available,
-            checked: &mut self.checked,
-            vp: &mut self.vp,
-            add_input: &mut self.add_input,
-            add_input_active: &mut self.add_input_active,
-            allow_add: self.allow_add,
-        }
-    }
-}
-
-/// Keys of a checklist picker: move, Space toggle, `a` add (when allowed),
-/// Enter/`s` apply, Esc cancel (Esc while adding cancels only the new entry).
-fn picker_key(picker: &mut impl PickerFields, key: KeyEvent, height: usize) -> EditorOutcome {
-    let p = picker.parts();
-    p.vp.set_dims(p.available.len(), height);
-    if *p.add_input_active {
-        if key.code == KeyCode::Esc {
-            *p.add_input = InputField::new("");
-            *p.add_input_active = false;
-            return EditorOutcome::Continue;
-        }
-        p.add_input.handle_key(key);
-        if p.add_input.mode == InputMode::Normal {
-            apply_add_input_to_picker(&p.add_input.value, p.available, p.checked, p.vp);
-            *p.add_input = InputField::new("");
-            *p.add_input_active = false;
-        }
-        return EditorOutcome::Continue;
-    }
-    match key.code {
-        KeyCode::Up | KeyCode::Char('k') => p.vp.move_up(),
-        KeyCode::Down | KeyCode::Char('j') => p.vp.move_down(),
-        KeyCode::PageUp => p.vp.page_up(),
-        KeyCode::PageDown => p.vp.page_down(),
-        KeyCode::Home => p.vp.home(),
-        KeyCode::End => p.vp.end(),
-        KeyCode::Char(' ') => {
-            if let Some(c) = p.checked.get_mut(p.vp.selected) {
-                *c = !*c;
-            }
-        }
-        KeyCode::Char('a') if p.allow_add => {
-            *p.add_input = InputField::new("");
-            p.add_input.activate();
-            *p.add_input_active = true;
-        }
-        KeyCode::Enter | KeyCode::Char('s') => {
-            let selected: Vec<String> = p
-                .available
-                .iter()
-                .zip(p.checked.iter())
-                .filter(|(_, &c)| c)
-                .map(|(g, _)| g.clone())
-                .collect();
-            return EditorOutcome::Commit(list_display(&selected));
-        }
-        KeyCode::Esc => return EditorOutcome::Cancel,
-        _ => {}
-    }
-    EditorOutcome::Continue
-}
-
-fn apply_add_input_to_picker(
-    value: &str,
-    available: &mut Vec<String>,
-    checked: &mut Vec<bool>,
-    vp: &mut Viewport,
-) {
-    let new_group = value.trim().to_string();
-    if !new_group.is_empty() && !available.contains(&new_group) {
-        let pos = available.partition_point(|g| g.as_str() < new_group.as_str());
-        available.insert(pos, new_group);
-        checked.insert(pos, true);
-        // Update viewport dims first (clamps selection if needed), then set the
-        // selected index to the insertion position. Viewport::set_dims may
-        // adjust `selected` when item_count==0 or selected >= item_count, so
-        // explicitly assigning `vp.selected = pos` afterwards guarantees the
-        // desired selection.
-        vp.set_dims(available.len(), 0);
-        vp.selected = pos;
-    }
 }
 
 fn enum_cycle(variants: &[&str], current: &str, forward: bool) -> String {
@@ -3064,13 +1856,7 @@ mod tests {
         state.start_edit_entry(&config);
         if let Some(ref mut form) = state.entry_form {
             let fi = form.fields.iter().position(|f| f.key == "paths").unwrap();
-            form.vec_editor = Some(VecEditorState {
-                field_index: fi,
-                items: vec![],
-                vp: Viewport::new(),
-                input: InputField::new(""),
-                input_active: false,
-            });
+            form.vec_editor = Some(VecEditorState::new(fi, vec![]));
         } else {
             panic!("entry_form not set");
         }
@@ -3087,14 +1873,10 @@ mod tests {
             .position(|i| matches!(i, SidebarItem::SectionSettings))
             .unwrap();
         state.sidebar_vp.selected = sid;
-        state.direct_vec_editor = Some(DirectVecEditorState {
-            field_index: 0,
+        state.direct_vec_editor = Some(DirectEdit {
             sidebar_item: SidebarItem::SectionSettings,
             field_key: "skipped_hosts".to_string(),
-            items: vec![],
-            vp: Viewport::new(),
-            input: InputField::new(""),
-            input_active: false,
+            editor: VecEditorState::new(0, vec![]),
         });
         render_once(&mut state, &config);
     }
@@ -3115,14 +1897,10 @@ mod tests {
             .position(|i| matches!(i, SidebarItem::Check(_)))
             .unwrap();
         state.sidebar_vp.selected = sid;
-        state.direct_vec_editor = Some(DirectVecEditorState {
-            field_index: 0,
+        state.direct_vec_editor = Some(DirectEdit {
             sidebar_item: state.items[sid].clone(),
             field_key: "enabled".to_string(),
-            items: vec![],
-            vp: Viewport::new(),
-            input: InputField::new(""),
-            input_active: false,
+            editor: VecEditorState::new(0, vec![]),
         });
         render_once(&mut state, &config);
     }
@@ -3383,13 +2161,10 @@ mod tests {
             .expect("paths field must exist");
         if let Some(form) = state.entry_form.as_mut() {
             form.field_vp.selected = paths_field_idx;
-            let mut ve = VecEditorState {
-                field_index: paths_field_idx,
-                items: vec!["a".to_string(), "b".to_string(), "c".to_string()],
-                vp: Viewport::new(),
-                input_active: false,
-                input: InputField::new(""),
-            };
+            let mut ve = VecEditorState::new(
+                paths_field_idx,
+                vec!["a".to_string(), "b".to_string(), "c".to_string()],
+            );
             ve.vp.set_dims(3, 0);
             ve.vp.move_down();
             ve.vp.move_down();
@@ -3453,13 +2228,7 @@ mod tests {
         assert_ne!(paths_idx, other_idx);
         // Capture with vec_editor on `paths` at cursor 1.
         if let Some(form) = state.entry_form.as_mut() {
-            let mut ve = VecEditorState {
-                field_index: paths_idx,
-                items: vec!["a".to_string(), "b".to_string()],
-                vp: Viewport::new(),
-                input_active: false,
-                input: InputField::new(""),
-            };
+            let mut ve = VecEditorState::new(paths_idx, vec!["a".to_string(), "b".to_string()]);
             ve.vp.set_dims(2, 0);
             ve.vp.move_down();
             form.vec_editor = Some(ve);
@@ -3467,13 +2236,10 @@ mod tests {
         let snap = state.capture_selection(&config);
         // Between capture and restore, the form's vec_editor switches to another field.
         if let Some(form) = state.entry_form.as_mut() {
-            form.vec_editor = Some(VecEditorState {
-                field_index: other_idx,
-                items: vec!["g1".to_string(), "g2".to_string()],
-                vp: Viewport::new(),
-                input_active: false,
-                input: InputField::new(""),
-            });
+            form.vec_editor = Some(VecEditorState::new(
+                other_idx,
+                vec!["g1".to_string(), "g2".to_string()],
+            ));
         }
         state.restore_selection(snap, &config);
         // Restored cursor must remain 0 — guard rejected the cross-field apply.
@@ -3491,29 +2257,25 @@ mod tests {
         let mut config = AppConfig::default();
         config.settings.skipped_hosts = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         let mut state = ConfigTabState::new(&config, None);
-        let mut dve = DirectVecEditorState {
-            field_index: 0,
+        let mut dve = DirectEdit {
             sidebar_item: SidebarItem::SectionSettings,
             field_key: "skipped_hosts".to_string(),
-            items: vec!["a".to_string(), "b".to_string(), "c".to_string()],
-            vp: Viewport::new(),
-            input: InputField::new(""),
-            input_active: false,
+            editor: VecEditorState::new(0, vec!["a".to_string(), "b".to_string(), "c".to_string()]),
         };
-        dve.vp.set_dims(3, 0);
-        dve.vp.move_down();
-        dve.vp.move_down();
+        dve.editor.vp.set_dims(3, 0);
+        dve.editor.vp.move_down();
+        dve.editor.vp.move_down();
         state.direct_vec_editor = Some(dve);
         let snap = state.capture_selection(&config);
         if let Some(dve) = state.direct_vec_editor.as_mut() {
-            dve.vp = Viewport::new();
-            dve.vp.set_dims(dve.items.len(), 0);
+            dve.editor.vp = Viewport::new();
+            dve.editor.vp.set_dims(dve.editor.items.len(), 0);
         }
         state.restore_selection(snap, &config);
         let restored = state
             .direct_vec_editor
             .as_ref()
-            .map(|d| d.vp.selected)
+            .map(|d| d.editor.vp.selected)
             .unwrap();
         assert_eq!(restored, 2);
     }
@@ -3548,14 +2310,10 @@ mod tests {
             .unwrap();
         state.sidebar_vp.selected = sid;
         // Simulate: open direct vec editor on "groups" field (index 3 in host_fields)
-        state.direct_vec_editor = Some(DirectVecEditorState {
-            field_index: 3,
+        state.direct_vec_editor = Some(DirectEdit {
             sidebar_item: state.items[sid].clone(),
             field_key: "groups".to_string(),
-            items: vec!["a".into(), "b".into()],
-            vp: Viewport::new(),
-            input: InputField::new(""),
-            input_active: false,
+            editor: VecEditorState::new(3, vec!["a".into(), "b".into()]),
         });
         // Commit via the same code path the 's' key takes.
         state.commit_direct_popup_field(state.items[sid].clone(), 3, "[a, b]", &mut config);
@@ -3579,14 +2337,10 @@ mod tests {
         // Move field cursor to "groups" (index 3) before opening popup.
         state.field_vp.selected = 3;
 
-        state.direct_vec_editor = Some(DirectVecEditorState {
-            field_index: 3,
+        state.direct_vec_editor = Some(DirectEdit {
             sidebar_item: state.items[sid].clone(),
             field_key: "groups".to_string(),
-            items: vec!["x".into()],
-            vp: Viewport::new(),
-            input: InputField::new(""),
-            input_active: false,
+            editor: VecEditorState::new(3, vec!["x".into()]),
         });
         state.commit_direct_popup_field(state.items[sid].clone(), 3, "[x]", &mut config);
         state.direct_vec_editor = None;
@@ -3651,17 +2405,16 @@ mod tests {
             .unwrap();
         state.sidebar_vp.selected = sid;
         // enabled is index 1 in check_fields (name is index 0).
-        state.direct_group_picker = Some(DirectGroupPickerState {
-            field_index: 1,
+        state.direct_group_picker = Some(DirectEdit {
             sidebar_item: state.items[sid].clone(),
             field_key: "enabled".to_string(),
-            available: vec!["online".into(), "cpu_load".into()],
-            checked: vec![true, true],
-            descriptions: vec![],
-            allow_add: false,
-            vp: Viewport::new(),
-            add_input: InputField::new(""),
-            add_input_active: false,
+            editor: GroupPickerState::new(
+                1,
+                vec!["online".into(), "cpu_load".into()],
+                vec![true, true],
+                vec![],
+                false,
+            ),
         });
         state.commit_direct_popup_field(
             state.items[sid].clone(),
@@ -3944,13 +2697,7 @@ mod tests {
         let open_form = |state: &mut ConfigTabState, config: &AppConfig| {
             let mut form = EntryFormState::new_sync(&config.sync[0]);
             let idx = form.fields.iter().position(|f| f.key == "paths").unwrap();
-            form.vec_editor = Some(VecEditorState {
-                field_index: idx,
-                items: vec!["a".to_string()],
-                vp: Viewport::new(),
-                input: InputField::new(""),
-                input_active: false,
-            });
+            form.vec_editor = Some(VecEditorState::new(idx, vec!["a".to_string()]));
             state.entry_form = Some(form);
             idx
         };
@@ -3980,14 +2727,10 @@ mod tests {
             .position(|f| f.key == "skipped_hosts")
             .unwrap();
         let open_direct = |state: &mut ConfigTabState| {
-            state.direct_vec_editor = Some(DirectVecEditorState {
-                field_index: skipped_idx,
+            state.direct_vec_editor = Some(DirectEdit {
                 sidebar_item: SidebarItem::SectionSettings,
                 field_key: "skipped_hosts".to_string(),
-                items: vec!["x".to_string()],
-                vp: Viewport::new(),
-                input: InputField::new(""),
-                input_active: false,
+                editor: VecEditorState::new(skipped_idx, vec!["x".to_string()]),
             });
         };
         open_direct(&mut state);
@@ -4057,5 +2800,225 @@ mod tests {
             fields - rows,
             "moving up inside the window does not scroll"
         );
+    }
+
+    /// The rows of the popup whose title contains `title`: its text, then the
+    /// highlighted (`R`) and dimmed (`D`) parts of each row.
+    fn popup_rows(state: &mut ConfigTabState, config: &AppConfig, title: &str) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let theme = Theme::default_palette();
+        terminal
+            .draw(|f| {
+                let area = Rect::new(0, 0, 80, 24);
+                state.render(area, f, &theme, config, None, false, &HitMap::default())
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let row = |y: u16| -> Vec<&str> { (0..80).map(|x| buf[(x, y)].symbol()).collect() };
+        let (top, x0, x1) = (0..24)
+            .find_map(|y| {
+                let cells = row(y);
+                let at = (0..80).find(|&x| cells[x..].concat().starts_with(title))?;
+                let x0 = (0..at).rev().find(|&x| cells[x] == "┌")?;
+                let x1 = (at..80).find(|&x| cells[x] == "┐")?;
+                Some((y, x0, x1))
+            })
+            .unwrap_or_else(|| panic!("no popup titled {title}"));
+        let mut out = Vec::new();
+        for y in top + 1..24 {
+            if row(y)[x0] == "└" {
+                break;
+            }
+            let pick = |keep: &dyn Fn(&ratatui::buffer::Cell) -> bool| -> String {
+                (x0 + 1..x1)
+                    .filter(|&x| keep(&buf[(x as u16, y)]))
+                    .map(|x| buf[(x as u16, y)].symbol())
+                    .collect::<String>()
+                    .trim()
+                    .to_string()
+            };
+            let mut line = pick(&|_| true);
+            let reversed = pick(&|c| c.modifier.contains(Modifier::REVERSED));
+            let dim = pick(&|c| c.fg == theme.border_inactive && c.symbol() != " ");
+            if !reversed.is_empty() {
+                line += &format!(" R<{reversed}>");
+            }
+            if !dim.is_empty() {
+                line += &format!(" D<{dim}>");
+            }
+            if !line.is_empty() {
+                out.push(line);
+            }
+        }
+        out
+    }
+
+    /// Open the editor of `key` in the direct popup or in the entry form.
+    fn open_editor(config: &mut AppConfig, key: &str, entry: &str, form: bool) -> ConfigTabState {
+        let mut state = ConfigTabState::new(config, None);
+        state.sidebar_vp.selected = state
+            .items
+            .iter()
+            .position(|i| match i {
+                SidebarItem::Host(_) => entry == "Host",
+                SidebarItem::Check(_) => entry == "Check",
+                SidebarItem::Sync(_) => entry == "Sync",
+                _ => false,
+            })
+            .unwrap();
+        if form {
+            state.start_edit_entry(config);
+            let f = state.entry_form.as_mut().unwrap();
+            f.field_vp.selected = f.fields.iter().position(|d| d.key == key).unwrap();
+        } else {
+            state.zone = ConfigZone::FieldTable;
+            state.field_vp.selected = state
+                .current_descriptors(config)
+                .iter()
+                .position(|d| d.key == key)
+                .unwrap();
+        }
+        press(&mut state, config, KeyCode::Enter);
+        state
+    }
+
+    fn editor_config() -> AppConfig {
+        let mut config = make_host_config();
+        config.check.push(CheckEntry {
+            name: Some("c".into()),
+            id: generate_entry_id("check"),
+            enabled: vec!["online".into()],
+            path: vec![],
+        });
+        config
+    }
+
+    /// B116: what the editors show and save, from either way of opening them.
+    fn editor_dump() -> String {
+        let mut out = String::new();
+        for form in [false, true] {
+            let mut config = editor_config();
+            config.sync.push(SyncEntry {
+                name: Some("s".into()),
+                id: generate_entry_id("sync"),
+                paths: vec!["~/a".into(), "~/b".into()],
+                recursive: false,
+                mode: None,
+                source: None,
+            });
+            for (key, sidebar) in [("groups", "Host"), ("enabled", "Check"), ("paths", "Sync")] {
+                let mut state = open_editor(&mut config, key, sidebar, form);
+                let title = match (form, key) {
+                    (false, "paths") => " Edit: ",
+                    (false, _) => " Pick: ",
+                    (true, _) => " Add/Edit ",
+                };
+                let mut dump = |state: &mut ConfigTabState, config: &AppConfig, step: &str| {
+                    out += &format!("== form={form} {key} {step}\n");
+                    for row in popup_rows(state, config, title) {
+                        out += &row;
+                        out += "\n";
+                    }
+                };
+                dump(&mut state, &config, "open");
+                if key != "enabled" {
+                    press(&mut state, &mut config, KeyCode::Char('a'));
+                    press(&mut state, &mut config, KeyCode::Char('z'));
+                    dump(&mut state, &config, "adding");
+                    press(&mut state, &mut config, KeyCode::Enter);
+                    dump(&mut state, &config, "added");
+                }
+            }
+        }
+        out
+    }
+
+    const EDITORS_LOOK: &str = r#"
+== form=false groups open
+(Space:toggle  a:add  Enter/s:apply  Esc:cancel)
+◉ old R<◉ old>
+== form=false groups adding
+(Space:toggle  a:add  Enter/s:apply  Esc:cancel)
+◉ old R<◉ old>
+New group: z
+== form=false groups added
+(Space:toggle  a:add  Enter/s:apply  Esc:cancel)
+◉ old
+◉ z R<◉ z>
+== form=false enabled open
+(Space:toggle  Enter/s:apply  Esc:cancel)
+◉ online  — Check if host is online R<◉ online> D<—Checkifhostisonline>
+◉ system_info  — System info (uname / systeminfo) D<—Systeminfo(uname/systeminfo)>
+◉ cpu_arch  — CPU architecture D<—CPUarchitecture>
+◉ memory  — Memory usage D<—Memoryusage>
+◉ swap  — Swap usage D<—Swapusage>
+◉ disk  — Disk usage D<—Diskusage>
+◉ cpu_load  — CPU load D<—CPUload>
+◉ network  — Network interface info D<—Networkinterfaceinfo>
+◉ battery  — Battery status D<—Batterystatus>
+◉ ip_address  — IP address D<—IPaddress>
+== form=false paths open
+(a:add  d:del  s:save  Esc:cancel)
+▶ ~/a R<▶ ~/a>
+~/b
+== form=false paths adding
+(a:add  d:del  s:save  Esc:cancel)
+▶ ~/a R<▶ ~/a>
+~/b
+New: z
+== form=false paths added
+(a:add  d:del  s:save  Esc:cancel)
+▶ ~/a R<▶ ~/a>
+~/b
+z
+== form=true groups open
+Pick groups  (Space:toggle  a:add  Enter/s:apply  Esc:cancel)
+◉ old R<◉ old>
+[Enter/e] Edit  [Space] Cycle option  [s] Save  [Esc] Cancel D<[Enter/e]Edit[Space]Cycleoption[s]Save[Esc]Cancel>
+== form=true groups adding
+Pick groups  (Space:toggle  a:add  Enter/s:apply  Esc:cancel)
+◉ old R<◉ old>
+New group: z
+[Enter/e] Edit  [Space] Cycle option  [s] Save  [Esc] Cancel D<[Enter/e]Edit[Space]Cycleoption[s]Save[Esc]Cancel>
+== form=true groups added
+Pick groups  (Space:toggle  a:add  Enter/s:apply  Esc:cancel)
+◉ old
+◉ z R<◉ z>
+[Enter/e] Edit  [Space] Cycle option  [s] Save  [Esc] Cancel D<[Enter/e]Edit[Space]Cycleoption[s]Save[Esc]Cancel>
+== form=true enabled open
+Editing: enabled  (Space:toggle  Enter/s:apply  Esc:cancel)
+◉ online  — Check if host is online R<◉ online> D<—Checkifhostisonline>
+◉ system_info  — System info (uname / systeminfo) D<—Systeminfo(uname/systeminfo)>
+◉ cpu_arch  — CPU architecture D<—CPUarchitecture>
+◉ memory  — Memory usage D<—Memoryusage>
+◉ swap  — Swap usage D<—Swapusage>
+◉ disk  — Disk usage D<—Diskusage>
+◉ cpu_load  — CPU load D<—CPUload>
+◉ network  — Network interface info D<—Networkinterfaceinfo>
+◉ battery  — Battery status D<—Batterystatus>
+◉ ip_address  — IP address D<—IPaddress>
+[Enter/e] Edit  [Space] Cycle option  [s] Save  [Esc] Cancel D<[Enter/e]Edit[Space]Cycleoption[s]Save[Esc]Cancel>
+== form=true paths open
+Editing: paths (a:add d:del s:save Esc:cancel)
+▶ ~/a R<▶ ~/a>
+~/b
+[Enter/e] Edit  [Space] Cycle option  [s] Save  [Esc] Cancel D<[Enter/e]Edit[Space]Cycleoption[s]Save[Esc]Cancel>
+== form=true paths adding
+Editing: paths (a:add d:del s:save Esc:cancel)
+▶ ~/a R<▶ ~/a>
+~/b
+New: z
+[Enter/e] Edit  [Space] Cycle option  [s] Save  [Esc] Cancel D<[Enter/e]Edit[Space]Cycleoption[s]Save[Esc]Cancel>
+== form=true paths added
+Editing: paths (a:add d:del s:save Esc:cancel)
+▶ ~/a R<▶ ~/a>
+~/b
+z
+[Enter/e] Edit  [Space] Cycle option  [s] Save  [Esc] Cancel D<[Enter/e]Edit[Space]Cycleoption[s]Save[Esc]Cancel>
+"#;
+
+    #[test]
+    fn editors_look() {
+        assert_eq!(editor_dump(), EDITORS_LOOK.trim_start());
     }
 }
