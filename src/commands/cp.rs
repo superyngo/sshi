@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::host::sftp::UploadAttrs;
 use anyhow::{bail, Result};
 
 use crate::host::pool::SshPool;
@@ -100,7 +101,13 @@ pub async fn cp_core(
             let mut errors: Vec<String> = Vec::new();
             for t in &transfers {
                 match sessions
-                    .upload(&task_host, &t.local, &t.remote, timeout)
+                    .upload(
+                        &task_host,
+                        &t.local,
+                        &t.remote,
+                        attrs_for(&t.local),
+                        timeout,
+                    )
                     .await
                 {
                     Ok(()) => copied += 1,
@@ -189,6 +196,27 @@ pub async fn cp_core(
         targets,
         hosts: host_results,
     })
+}
+
+/// A file `cp` creates gets the local file's permissions (B87). Its time stays
+/// the time of the copy: `cp` is a deliberate new write.
+fn attrs_for(local: &std::path::Path) -> UploadAttrs {
+    #[cfg(unix)]
+    let source_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(local)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o7777)
+    };
+    #[cfg(not(unix))]
+    let source_mode = {
+        let _ = local;
+        None
+    };
+    UploadAttrs {
+        source_mode,
+        ..Default::default()
+    }
 }
 
 /// Thin CLI wrapper: handles dry-run, calls `cp_core`, prints summary, writes

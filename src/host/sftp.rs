@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use russh::client::Handle;
+use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::{RawSftpSession, SftpSession};
-use russh_sftp::protocol::{Packet, StatusCode};
+use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode};
 use tokio::io::AsyncWriteExt;
 
 use super::session_pool::SshHandler;
@@ -232,8 +233,73 @@ pub(crate) async fn open_rename_channel(
     Ok(supported.then_some(RenameChannel { raw }))
 }
 
+/// What a copy can take over from the file it was downloaded from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SourceAttrs {
+    /// Modification time, in seconds since the epoch.
+    pub mtime: Option<u32>,
+    /// Permission bits; `None` when the source is not a Unix host.
+    pub mode: Option<u32>,
+}
+
+/// What an upload should give the file it writes. Permissions apply to Unix
+/// targets only: `mode`, else the replaced file's, else `source_mode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UploadAttrs {
+    /// Modification time; `None` leaves the time of the upload.
+    pub mtime: Option<u32>,
+    /// Permissions for a file that does not exist yet.
+    pub source_mode: Option<u32>,
+    /// Permissions set even over an existing file (`[[sync]].mode`).
+    pub mode: Option<u32>,
+}
+
+/// Where a link at `path` pointing at `target` leads.
+fn join_link(path: &str, target: &str) -> String {
+    let drive = target.as_bytes().get(1) == Some(&b':');
+    if target.starts_with(['/', '\\']) || drive {
+        return target.to_string();
+    }
+    match path.rfind(['/', '\\']) {
+        Some(i) => format!("{}{target}", &path[..=i]),
+        None => target.to_string(),
+    }
+}
+
+/// B87: the file an upload to `path` has to replace, following symlinks, and
+/// its permission bits (`None` when there is no file there yet).
+pub(crate) async fn follow_links(
+    sftp: &SftpSession,
+    path: &str,
+    timeout: Duration,
+) -> Result<(String, Option<u32>)> {
+    let mut path = path.to_string();
+    for _ in 0..40 {
+        let found = tokio::time::timeout(timeout, sftp.symlink_metadata(&path))
+            .await
+            .context("SFTP stat timed out")?;
+        match found {
+            Err(SftpError::Status(s)) if s.status_code == StatusCode::NoSuchFile => {
+                return Ok((path, None));
+            }
+            Err(e) => return Err(e).with_context(|| format!("SFTP stat failed for {path}")),
+            Ok(m) if m.file_type().is_symlink() => {
+                let target = tokio::time::timeout(timeout, sftp.read_link(&path))
+                    .await
+                    .context("SFTP readlink timed out")?
+                    .with_context(|| format!("SFTP readlink failed for {path}"))?;
+                path = join_link(&path, &target);
+            }
+            Ok(m) => return Ok((path, m.permissions.map(|p| p & 0o7777))),
+        }
+    }
+    anyhow::bail!("Too many levels of symbolic links: {path}")
+}
+
 /// Upload a local file to a remote path via SFTP using streaming I/O.
-/// The `remote_path` may start with `~` (expanded using `home_dir`).
+/// `dest` is an absolute path, or relative to the login directory; the caller
+/// has expanded `~` and followed links ([`follow_links`]). `mode` and `mtime`,
+/// when given, are set before the file takes its place.
 ///
 /// Writes to a sibling temp file and renames it over the destination only
 /// after the data and the remote close succeeded, so an interrupted upload
@@ -245,11 +311,12 @@ pub async fn upload(
     sftp: &SftpSession,
     rename: Option<&RenameChannel>,
     local_path: &Path,
-    remote_path: &str,
-    home_dir: &str,
+    dest: &str,
+    mode: Option<u32>,
+    mtime: Option<u32>,
     timeout: Duration,
 ) -> Result<()> {
-    let resolved = resolve_remote_path(remote_path, home_dir);
+    let resolved = dest.to_string();
     let tmp = temp_sibling(&resolved);
     let t = timeout;
     if let Some(parent) = std::path::Path::new(&resolved).parent() {
@@ -262,7 +329,20 @@ pub async fn upload(
     let mut local_file = tokio::fs::File::open(local_path)
         .await
         .with_context(|| format!("Cannot open {} for read", local_path.display()))?;
-    let mut remote_file = tokio::time::timeout(t, sftp.create(&tmp))
+    // With a mode to set, the temp file stays private until it has it.
+    let open = async {
+        match mode {
+            Some(_) => {
+                let mut private = FileAttributes::empty();
+                private.permissions = Some(0o600);
+                let flags = OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE;
+                sftp.open_with_flags_and_attributes(&tmp, flags, private)
+                    .await
+            }
+            None => sftp.create(&tmp).await,
+        }
+    };
+    let mut remote_file = tokio::time::timeout(t, open)
         .await
         .context("SFTP upload open timed out")?
         .with_context(|| format!("SFTP upload open failed for {tmp}"))?;
@@ -271,6 +351,15 @@ pub async fn upload(
         step(t, "SFTP flush", remote_file.flush()).await?;
         // Close explicitly: russh-sftp's Drop close is fire-and-forget.
         step(t, "SFTP close", remote_file.shutdown()).await?;
+        if mode.is_some() || mtime.is_some() {
+            let mut attrs = FileAttributes::empty();
+            attrs.permissions = mode;
+            (attrs.atime, attrs.mtime) = (mtime, mtime);
+            tokio::time::timeout(t, sftp.set_metadata(&tmp, attrs))
+                .await
+                .context("SFTP setstat timed out")?
+                .context("Cannot set the file's permissions or time")?;
+        }
         if let Some(rc) = rename {
             return tokio::time::timeout(t, rc.replace(&tmp, &resolved))
                 .await
@@ -345,17 +434,24 @@ pub async fn download(
     local_path: &Path,
     home_dir: &str,
     timeout: Duration,
-) -> Result<()> {
+) -> Result<SourceAttrs> {
     let resolved = resolve_remote_path(remote_path, home_dir);
     let mut remote_file = tokio::time::timeout(timeout, sftp.open(&resolved))
         .await
         .context("SFTP download open timed out")?
         .with_context(|| format!("SFTP download open failed for {}", resolved))?;
+    let meta = tokio::time::timeout(timeout, remote_file.metadata())
+        .await
+        .context("SFTP stat timed out")?
+        .with_context(|| format!("SFTP stat failed for {}", resolved))?;
     write_local_atomic(&mut remote_file, local_path, timeout)
         .await
         .with_context(|| format!("SFTP download failed for {}", resolved))?;
     let _ = remote_file.shutdown().await; // read handle; nothing to lose
-    Ok(())
+    Ok(SourceAttrs {
+        mtime: meta.mtime,
+        mode: meta.permissions.map(|p| p & 0o7777),
+    })
 }
 
 /// Recursively create directories on the remote. An existing directory is
@@ -464,6 +560,14 @@ mod tests {
         assert_eq!(sink.len(), SIZE);
         assert_eq!(sink[0], 0xAA);
         assert_eq!(sink[SIZE - 1], 0xBB);
+    }
+
+    #[test]
+    fn link_targets_resolve_against_the_links_folder() {
+        assert_eq!(join_link("/h/rc", "repo/rc"), "/h/repo/rc");
+        assert_eq!(join_link("/h/rc", "/etc/rc"), "/etc/rc");
+        assert_eq!(join_link("C:\\h\\rc", "D:\\rc"), "D:\\rc");
+        assert_eq!(join_link("rc", "other"), "other");
     }
 
     #[test]

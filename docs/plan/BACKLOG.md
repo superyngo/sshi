@@ -13,13 +13,26 @@ the one `TODO` in `src/`, and code defects found by
 [the 2026-12-23 code audit](../audit/2026-12-23-code-audit.md). Items closed before
 this file existed are recorded in those source documents, not here.
 
+## Batches
+
+Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and approval, one branch and one CI run, with a commit per item.
+
+| Batch | Items | Theme | Needs |
+|---|---|---|---|
+| 1 | B86, B87 | What an upload preserves (done 2026-12-24) | |
+| 2 | B88, B101, B103, B104 | Truthful results, exit codes, output and logs | |
+| 3 | B90, B107, B109 | Config saving and TUI behaviour | |
+| 4 | B92, B95, B97, B105, B118 | Connections and `ssh_config` | |
+| 5 | B96, B98 | Remote execution and transfer timeouts | |
+| 6 | B113, B111, B116 (in that order) | Tests first, then performance and structure | |
+| 7 | B94, B110, B112 | Windows and output parsing | A real Windows host |
+| 8 | B84, B117 | Keyboard-interactive auth and small items | |
+
 ## Open
 
 | ID | Opened | Verified | Pri | Finding | Evidence | Effort | Acceptance |
 |---|---|---|---|---|---|---|---|
 | B84 | 2026-11-20 | 2026-11-20 | P3 | Keyboard-interactive auth (ADR 0001 §a) is not in the auth chain. Promoted from Watching: its trigger "russh API confirmed" has fired — the pinned `russh` 0.63.3 client has `Handle::authenticate_keyboard_interactive_start` / `authenticate_keyboard_interactive_respond` | `src/host/auth.rs` `authenticate` (agent → key files → passphrase → password only); `russh` `client::Handle::authenticate_keyboard_interactive_start` | M | Against a server with password auth off and `keyboard-interactive` on, `sshi check` authenticates through the CLI prompt and through the TUI `AuthPopup`, showing each server prompt and hiding input when the server asks for no echo |
-| B86 | 2026-12-23 | 2026-12-23 | P1 | `sync` with `newest` overwrites a newer edit: uploads do not keep the source mtime, so a stale copy looks newest | `src/commands/sync/decide.rs` `make_decisions`; `src/host/sftp.rs` `upload` | M | After A→B sync, an edit on C dated between the source edit and the sync wins on every host |
-| B87 | 2026-12-23 | 2026-12-23 | P1 | Uploads (`sync`, `cp`) reset the target's mode and replace a target symlink (regression from B24); `[[sync]].mode` is never read; `stat` compares a link's own mtime | `src/host/sftp.rs` `upload`; `src/commands/sync/collect.rs` `build_batch_metadata_cmd`; `src/config/schema.rs` `SyncEntry::mode` | M | Overwriting `0600` and `0755` files keeps their modes, a symlinked target stays a link with its real file updated, and `mode` is applied |
 | B88 | 2026-12-23 | 2026-12-23 | P1 | `sync` reports unknown state as in sync, exit 0: files without a hash, a failed source expansion, one host's failed expansion, a path found nowhere | `src/commands/sync/decide.rs` `make_decisions_fixed_source`; `src/commands/sync/mod.rs` `run_recursive_entries`, `expand_paths` | M | Each case is shown as an error or skip in the summary; host-level failures give exit 3 or 4 |
 | B90 | 2026-12-23 | 2026-12-23 | P1 | A TUI save erases config changes made outside it, and saving is still allowed after a failed reload | `src/tui/app.rs` `save_config`, `do_open_editor`; `src/config/app.rs` `save` | M | If the file changed on disk or the last reload failed, the save is refused with a reload offer and the file is untouched |
 | B92 | 2026-12-23 | 2026-12-23 | P1 | Documented setting `[[host]].proxy_jump` has no effect (`propagate_deletes`, the other half of this row, was removed 2026-12-23) | `src/config/schema.rs` `HostEntry::proxy_jump`; `src/host/session_pool.rs` `connect_one` | M | `proxy_jump` in `config.toml` is used and wins over ssh_config |
@@ -39,7 +52,7 @@ this file existed are recorded in those source documents, not here.
 | B112 | 2026-12-23 | 2026-12-23 | P3 | Leftover upload temp files are synced to other hosts; names with newlines or outer spaces are misparsed | `src/commands/sync/collect.rs` `parse_dir_expand_output`, `parse_batch_metadata_output` | M | A `.x.sshi-tmp.1-1` file is never copied; a file named with a newline or outer space syncs or is reported |
 | B113 | 2026-12-23 | 2026-12-23 | P2 | `check`, `run`, `exec`, `cp` cores are untestable (0–9 % line coverage for three of them) because `SshPool` holds a concrete pool; no test uses a real SFTP server | `src/host/pool.rs` `SshPool`; `src/host/session_pool.rs` `SessionPool` | M | The four cores run against `MockSessionPool`, and one test uploads through a real SFTP server |
 | B116 | 2026-12-23 | 2026-12-23 | P2 | Structure: `app.rs` (5.3k lines) and `config_tab.rs` (4.1k) mix concerns; `sync_path_across` and the list editors are near copies that have already drifted | `src/tui/app.rs` `App`; `src/tui/tabs/config_tab.rs` `ConfigTabState`; `src/commands/sync/mod.rs` `sync_path_across` | L | One sync decide-and-distribute path and one list editor; results, view data and operations live outside `app.rs` |
-| B117 | 2026-12-23 | 2026-12-23 | P3 | Smaller items: stale `ssh-transport.md` and Info popup text, error causes hidden by `to_string()`, `state_dir = "~/…"` not expanded, no host-name validation in the TUI, first-run migration race, unlabelled UTC log times | `docs/reference/ssh-transport.md`; `src/tui/app.rs` info text; `src/state/db.rs` `resolved_state_dir`, `migrate`; `src/commands/log.rs` | M | Each item is fixed or split into its own row |
+| B117 | 2026-12-23 | 2026-12-23 | P3 | Smaller items: stale `ssh-transport.md` and Info popup text, error causes hidden by `to_string()`, `state_dir = "~/…"` not expanded, no host-name validation in the TUI, unlabelled UTC log times (the first-run migration race was fixed as B121) | `docs/reference/ssh-transport.md`; `src/tui/app.rs` info text; `src/state/db.rs` `resolved_state_dir`, `migrate`; `src/commands/log.rs` | M | Each item is fixed or split into its own row |
 | B118 | 2026-12-23 | 2026-12-23 | P3 | Hosts sharing an `ssh_host`: the connect progress line counts them as one, so it shows failures that did not happen; each also opens its own connection and only the last is kept (found by reading, during B91) | `src/host/pool.rs` `SshPool::setup_with_options` (`connected` counts sessions, `hosts.len()` counts hosts); `src/host/session_pool.rs` `RusshSessionPool::setup` | S | Two reachable hosts with one `ssh_host` show 2 reachable, 0 failed, over one connection |
 
 ## Pending verification
@@ -77,6 +90,8 @@ Blocked on a person or third party. **Not counted as open.**
 
 | ID | Finding | Closed by |
 |---|---|---|
+| B86 | `sync` with `newest` overwrote a later edit: copies were stamped with the time of the upload | commit "fix: keep edit times, permissions and symlinks when copying (B86, B87)" (2026-12-24) — `download` returns the source's time and `distribute_pooled` passes it to `upload`; the reproduction over SSH now keeps the later edit. Copies stamped by earlier builds keep those times |
+| B87 | Uploads reset the target's mode and replaced a symlink; `[[sync]].mode` was ignored; `stat` read a link's own time | commit "fix: keep edit times, permissions and symlinks when copying (B86, B87)" (2026-12-24) — `follow_links` and `UploadAttrs` in `src/host/sftp.rs`, `SyncEntry::mode_bits`, `stat -L`; checked over SSH: modes kept, links kept, `mode` applied to single, folder and recursive entries. Not run against a Windows host |
 | B121 | Several `sshi` processes opening a new or a v1 database at once: some failed with "database is locked" or "duplicate column name: stdout" | commit "fix(state): let several processes open a new or old database at once (B121)" (2026-12-24) — `enable_wal` and `migrate` in `src/state/db.rs`; on the real binary, failed rounds went from 11/500, 26/200, 432/500 and 141/200 to 0 (new database with 2 and 8 processes, v1 database with 2 and 8); tests `open_new_database_concurrently`, `open_v1_database_concurrently` |
 | B115 | `release.yml`: a manual run published the dispatched branch under the typed version; no tests before release; `cross` unpinned; Windows never tested | commit "ci: release only tested code from its own tag (B115)" (2026-12-23) — job `prepare` in `.github/workflows/release.yml` resolves one commit for every job, `ci.yml` runs on it first and now covers Windows, `cross` is pinned, only job `release` can write; a manual run without publishing built all 13 targets, and `v9.9.9` and `v0.3.0` were refused. Job `release` itself first runs at the next release |
 | B120 | TUI View → List showed no checks or syncs when the target filter matched no host | commit "fix(tui): keep checks and syncs in View → List when no host matches (B120)" (2026-12-23) — `refresh_view` in `src/tui/app.rs` keeps the configured checks and syncs; test `list_keeps_checks_when_no_host_matches`; TUI in a terminal |

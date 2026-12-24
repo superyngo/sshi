@@ -279,19 +279,24 @@ async fn exec_on_host_pooled(
     // Upload — for Sh shells, try /tmp first then fall back to ~/ (like scp_probe)
     let remote_path = if host.shell == ShellType::Sh {
         let primary = format!("{}/{}", temp_dir, suffix);
-        match sessions.upload(host, script_path, &primary, timeout).await {
+        match sessions
+            .upload(host, script_path, &primary, Default::default(), timeout)
+            .await
+        {
             Ok(()) => primary,
             Err(_) => {
                 let fallback = format!("~/{}", suffix);
                 sessions
-                    .upload(host, script_path, &fallback, timeout)
+                    .upload(host, script_path, &fallback, Default::default(), timeout)
                     .await?;
                 fallback
             }
         }
     } else {
         let path = format!("{}/{}", temp_dir, suffix);
-        sessions.upload(host, script_path, &path, timeout).await?;
+        sessions
+            .upload(host, script_path, &path, Default::default(), timeout)
+            .await?;
         path
     };
 

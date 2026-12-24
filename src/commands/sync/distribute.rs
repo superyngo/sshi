@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::host::sftp::UploadAttrs;
 use anyhow::{Context as _, Result};
 
 use crate::config::schema::HostEntry;
@@ -14,6 +15,7 @@ pub(crate) async fn distribute_pooled(
     timeout: u64,
     limiter: &ConcurrencyLimiter,
     sessions: &Arc<dyn SessionPool>,
+    mode: Option<u32>,
 ) -> Result<(Vec<String>, Vec<(String, String)>)> {
     let source = hosts
         .iter()
@@ -22,12 +24,19 @@ pub(crate) async fn distribute_pooled(
 
     let temp_dir = tempfile::tempdir()?;
     let local_temp = temp_dir.path().join("sshi_relay");
-    {
+    let source_attrs = {
         let _permit = limiter.acquire(&source.name).await;
         sessions
             .download(source, &decision.path, &local_temp, timeout)
-            .await?;
-    }
+            .await?
+    };
+    // B86: copies keep the source's time, or `newest` would later prefer a
+    // stale copy to a newer edit.
+    let attrs = UploadAttrs {
+        mtime: source_attrs.mtime,
+        source_mode: source_attrs.mode,
+        mode,
+    };
 
     let mut set = tokio::task::JoinSet::new();
 
@@ -49,7 +58,7 @@ pub(crate) async fn distribute_pooled(
             let _permit = limiter.acquire(&target_name).await;
 
             let result = sessions
-                .upload(&target, &local_temp, &remote_path, timeout)
+                .upload(&target, &local_temp, &remote_path, attrs, timeout)
                 .await;
             (target_name, result)
         });
@@ -74,9 +83,42 @@ pub(crate) async fn distribute_pooled(
 mod tests {
     use super::*;
     use crate::host::session_pool_mock::MockSessionPool;
+    use crate::host::sftp::SourceAttrs;
 
     fn make_host(name: &str) -> Arc<HostEntry> {
         Arc::new(HostEntry::placeholder(name, name))
+    }
+
+    /// B86, B87: every copy gets the source's time and mode, and the entry's.
+    #[tokio::test]
+    async fn uploads_carry_the_source_and_entry_attributes() {
+        let hosts = vec![make_host("src"), make_host("h1")];
+        let names = vec!["src".to_string(), "h1".to_string()];
+        let limiter = ConcurrencyLimiter::new(2, 1, &names);
+        let mock = Arc::new(MockSessionPool::new(names).with_source_attrs(SourceAttrs {
+            mtime: Some(1000),
+            mode: Some(0o755),
+        }));
+        let pool = Arc::clone(&mock) as Arc<dyn SessionPool>;
+        let decision = SyncDecision {
+            path: "/tmp/foo".to_string(),
+            source_host: "src".to_string(),
+            target_hosts: vec!["h1".to_string()],
+            synced_hosts: vec![],
+            reason: "test".to_string(),
+        };
+
+        distribute_pooled(&hosts, &decision, 5, &limiter, &pool, Some(0o600))
+            .await
+            .unwrap();
+        assert_eq!(
+            mock.upload_attrs(),
+            vec![UploadAttrs {
+                mtime: Some(1000),
+                source_mode: Some(0o755),
+                mode: Some(0o600),
+            }]
+        );
     }
 
     #[tokio::test]
@@ -101,7 +143,7 @@ mod tests {
             reason: "test".to_string(),
         };
 
-        let result = distribute_pooled(&hosts, &decision, 5, &limiter, &pool).await;
+        let result = distribute_pooled(&hosts, &decision, 5, &limiter, &pool, None).await;
         assert!(result.is_ok());
         let (succeeded, failed) = result.unwrap();
         assert_eq!(succeeded, vec!["h2".to_string()]);
@@ -123,7 +165,7 @@ mod tests {
             reason: "test".to_string(),
         };
 
-        let result = distribute_pooled(&hosts, &decision, 5, &limiter, &pool).await;
+        let result = distribute_pooled(&hosts, &decision, 5, &limiter, &pool, None).await;
         assert!(result.is_ok());
         let (mut succeeded, failed) = result.unwrap();
         succeeded.sort();

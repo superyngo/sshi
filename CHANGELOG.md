@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-24
 
+- fix: keep edit times, permissions and symlinks when copying (B86, B87): `sync` copies keep the source's modification time, so `newest` no longer overwrites a later edit with an older copy; `sync` and `cp` keep a replaced file's permissions and write through symlinks; `[[sync]].mode` now applies
 - fix(state): let several processes open a new or old database at once (B121): the first run, or the first run after upgrading from v1.3.3 or older, no longer fails with "database is locked" or "duplicate column name"
 - docs: close B115 in `docs/plan/BACKLOG.md`
 

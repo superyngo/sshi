@@ -256,6 +256,19 @@ pub struct SyncEntry {
     pub source: Option<String>,
 }
 
+impl SyncEntry {
+    /// `mode` as permission bits: three or four octal digits.
+    pub fn mode_bits(&self) -> anyhow::Result<Option<u32>> {
+        let Some(mode) = &self.mode else {
+            return Ok(None);
+        };
+        if matches!(mode.len(), 3 | 4) && mode.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+            return Ok(u32::from_str_radix(mode, 8).ok());
+        }
+        anyhow::bail!("[[sync]] mode \"{mode}\" is not a permission mode such as \"0644\"")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,6 +284,23 @@ mod tests {
         let toml_str = "max_per_host_concurrency = 8";
         let settings: Settings = toml::from_str(toml_str).unwrap();
         assert_eq!(settings.max_per_host_concurrency, 8);
+    }
+
+    #[test]
+    fn sync_mode_is_three_or_four_octal_digits() {
+        let entry = |mode: &str| SyncEntry {
+            name: None,
+            id: String::new(),
+            paths: vec![],
+            recursive: false,
+            mode: Some(mode.to_string()),
+            source: None,
+        };
+        assert_eq!(entry("0644").mode_bits().unwrap(), Some(0o644));
+        assert_eq!(entry("755").mode_bits().unwrap(), Some(0o755));
+        for bad in ["", "64", "0888", "+644", "rw-r--r--", "10644"] {
+            assert!(entry(bad).mode_bits().is_err(), "{bad}");
+        }
     }
 
     /// B102: a limit of 0 would make every task wait forever.

@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 
 use crate::host::session_pool::{RemoteOutput, SessionPool};
+use crate::host::sftp::{SourceAttrs, UploadAttrs};
 
 /// Recorded upload call: `(host_ssh_host, local_path, remote_path)`.
 pub type UploadCall = (String, PathBuf, String);
@@ -46,6 +47,8 @@ struct State {
     download_errors: HashMap<(String, String), String>,
     uploads: Vec<UploadCall>,
     downloads: Vec<DownloadCall>,
+    source_attrs: SourceAttrs,
+    upload_attrs: Vec<UploadAttrs>,
     exec_calls: Vec<(String, String)>,
 }
 
@@ -71,6 +74,8 @@ impl MockSessionPool {
                 download_errors: HashMap::new(),
                 uploads: Vec::new(),
                 downloads: Vec::new(),
+                source_attrs: SourceAttrs::default(),
+                upload_attrs: Vec::new(),
                 exec_calls: Vec::new(),
             }),
         }
@@ -144,6 +149,17 @@ impl MockSessionPool {
         self
     }
 
+    /// What every `download` reports about its source file.
+    pub fn with_source_attrs(self, attrs: SourceAttrs) -> Self {
+        self.state.lock().unwrap().source_attrs = attrs;
+        self
+    }
+
+    /// The attributes of each upload call, in invocation order.
+    pub fn upload_attrs(&self) -> Vec<UploadAttrs> {
+        self.state.lock().unwrap().upload_attrs.clone()
+    }
+
     /// Snapshot of recorded upload calls, in invocation order.
     pub fn uploads(&self) -> Vec<UploadCall> {
         self.state.lock().unwrap().uploads.clone()
@@ -188,11 +204,13 @@ impl SessionPool for MockSessionPool {
         host: &crate::config::schema::HostEntry,
         local_path: &Path,
         remote_path: &str,
+        attrs: UploadAttrs,
         _timeout_secs: u64,
     ) -> anyhow::Result<()> {
         let mut s = self.state.lock().unwrap();
         // Always record the call so tests can assert "upload was attempted"
         // even when the mock is configured to return an error.
+        s.upload_attrs.push(attrs);
         s.uploads.push((
             host.ssh_host.clone(),
             local_path.to_path_buf(),
@@ -213,7 +231,7 @@ impl SessionPool for MockSessionPool {
         remote_path: &str,
         local_path: &Path,
         _timeout_secs: u64,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<SourceAttrs> {
         let mut s = self.state.lock().unwrap();
         // Always record the call so tests can assert "download was attempted"
         // even when the mock is configured to return an error.
@@ -233,7 +251,8 @@ impl SessionPool for MockSessionPool {
             .get(&(host.ssh_host.clone(), remote_path.to_string()))
             .cloned()
             .unwrap_or_default();
-        drop_s_and_write(bytes, local_path)
+        let attrs = s.source_attrs;
+        drop_s_and_write(bytes, local_path).map(|()| attrs)
     }
 
     fn reachable_hosts(&self) -> Vec<String> {
@@ -313,7 +332,9 @@ mod tests {
         let local = tmp.path().join("src.txt");
         std::fs::write(&local, b"x").unwrap();
         let h = host_entry("h1");
-        mock.upload(&h, &local, "/remote/path", 1).await.unwrap();
+        mock.upload(&h, &local, "/remote/path", Default::default(), 1)
+            .await
+            .unwrap();
         let ups = mock.uploads();
         assert_eq!(ups.len(), 1);
         assert_eq!(ups[0].0, "h1");
@@ -328,7 +349,7 @@ mod tests {
         let local = tmp.path().join("src.txt");
         let h = host_entry("h1");
         let err = mock
-            .upload(&h, &local, "/remote/path", 1)
+            .upload(&h, &local, "/remote/path", Default::default(), 1)
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "boom");

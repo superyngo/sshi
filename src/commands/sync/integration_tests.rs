@@ -205,6 +205,7 @@ async fn distribute_batch_happy_path_records_upload_and_download() {
         &ctx,
         &hosts,
         &decisions,
+        &Default::default(),
         &limiter,
         &sessions,
         false, // dry_run = false → real distribute
@@ -249,6 +250,7 @@ async fn distribute_batch_dry_run_skips_all_io() {
         &ctx,
         &hosts,
         &decisions,
+        &Default::default(),
         &limiter,
         &sessions,
         true, // dry_run = true → skip distribute entirely
@@ -283,6 +285,7 @@ async fn distribute_batch_records_failed_upload() {
         &ctx,
         &hosts,
         &decisions,
+        &Default::default(),
         &limiter,
         &sessions,
         false,
@@ -339,6 +342,7 @@ async fn sync_path_across_distributes_newest_to_older() {
         false, // dry_run
         true,  // push_missing
         None,  // source_override
+        None,
         sessions,
         &mut summary,
         true, // quiet
@@ -389,6 +393,7 @@ async fn sync_path_across_in_sync_no_io() {
         &limiter,
         false,
         true,
+        None,
         None,
         sessions,
         &mut summary,
