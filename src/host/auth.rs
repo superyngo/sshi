@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use russh::client::{AuthResult, Handle};
+use russh::client::{AuthResult, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg};
-use russh::MethodKind;
+use russh::{MethodKind, MethodSet};
 use zeroize::Zeroize;
 
 use super::session_pool::SshHandler;
@@ -55,6 +55,8 @@ pub type SharedPassphraseCache = Arc<tokio::sync::Mutex<PassphraseCache>>;
 #[derive(Debug)]
 pub struct SshAuthRequest {
     pub prompt: String,
+    /// Show what is typed: the server says the answer is not secret.
+    pub echo: bool,
     pub responder: tokio::sync::oneshot::Sender<String>,
 }
 
@@ -69,7 +71,13 @@ pub type SshAuthSender = tokio::sync::mpsc::UnboundedSender<SshAuthRequest>;
 /// 2. Each identity file that loads without a passphrase.
 /// 3. Each identity file that exists and is encrypted: prompt for its
 ///    passphrase (cached per path).
-/// 4. Password prompt, unless `identities_only` is set.
+/// 4. `keyboard-interactive`, showing each prompt the server sends.
+/// 5. Password prompt.
+///
+/// Steps 4 and 5 are skipped when `identities_only` is set, unless a key was
+/// accepted and the server asks for another method (two-factor). After such a
+/// partial success, keys are tried only while the server still lists
+/// `publickey`.
 ///
 /// `identity_files` already holds the OpenSSH default keys when no
 /// `IdentityFile` is configured (`ParsedSshConfig::query`).
@@ -96,15 +104,16 @@ pub async fn authenticate(
 
     // Ask what the server accepts, so a password is only requested if it
     // takes one (B97).
-    let password_offered = match net(timeout, handle.authenticate_none(user))
-        .await?
-        .context("Authentication failed")?
-    {
-        AuthResult::Success => return Ok(()),
-        AuthResult::Failure {
-            remaining_methods, ..
-        } => remaining_methods.contains(&MethodKind::Password),
+    let mut progress = Progress {
+        methods: MethodSet::empty(),
+        partial: false,
     };
+    let none = net(timeout, handle.authenticate_none(user))
+        .await?
+        .context("Authentication failed")?;
+    if progress.record(none) {
+        return Ok(());
+    }
 
     // Step 1: ssh-agent
     #[cfg(unix)]
@@ -114,6 +123,7 @@ pub async fn authenticate(
         identity_files,
         identities_only,
         rsa_hash,
+        &mut progress,
         timeout,
     )
     .await?
@@ -124,47 +134,200 @@ pub async fn authenticate(
 
     // Step 2: identity files that need no passphrase
     for path in identity_files {
+        if progress.keys_done() {
+            break;
+        }
         if let Ok(key) = russh::keys::load_secret_key(path, None) {
-            if try_pubkey(handle, user, key, rsa_hash, timeout).await? {
+            if progress.record(try_pubkey(handle, user, key, rsa_hash, timeout).await?) {
                 tracing::debug!(host = host_name, user, key = %path.display(), "authenticated via key");
                 return Ok(());
             }
-            tracing::debug!(host = host_name, key = %path.display(), "key rejected");
+            tracing::debug!(host = host_name, key = %path.display(), "key not enough");
         }
     }
 
     // Step 3: encrypted identity files — prompt for the passphrase
     for path in identity_files.iter().filter(|p| is_encrypted_key(p)) {
+        if progress.keys_done() {
+            break;
+        }
         if let Some(key) = unlock_key(cache, path, auth_sender).await? {
-            if try_pubkey(handle, user, key, rsa_hash, timeout).await? {
+            if progress.record(try_pubkey(handle, user, key, rsa_hash, timeout).await?) {
                 tracing::debug!(host = host_name, user, key = %path.display(), "authenticated via encrypted key");
                 return Ok(());
             }
-            tracing::debug!(host = host_name, key = %path.display(), "encrypted key rejected");
+            tracing::debug!(host = host_name, key = %path.display(), "encrypted key not enough");
         }
     }
 
-    // Step 4: password fallback (only if IdentitiesOnly is not set)
-    if !identities_only && password_offered {
-        let prompt = password_prompt(user, host_name);
-        let password = {
-            let _one_prompt_at_a_time = cache.lock().await;
-            prompt_credential(prompt, auth_sender).await?
-        };
-        if net(
-            timeout,
-            handle.authenticate_password(user, password.as_str()),
-        )
-        .await?
-        .context("Password authentication failed")?
-        .success()
-        {
-            tracing::debug!(host = host_name, user, "authenticated via password");
+    // Steps 4 and 5: each once, and once more after a partial success. The
+    // bound stops a server that reports partial success for ever.
+    let (mut tried_interactive, mut tried_password) = (false, false);
+    for _ in 0..6 {
+        if identities_only && !progress.partial {
+            break;
+        }
+        let was_partial = progress.partial;
+        progress.partial = false;
+        let success =
+            if !tried_interactive && progress.methods.contains(&MethodKind::KeyboardInteractive) {
+                tried_interactive = true;
+                try_keyboard_interactive(
+                    handle,
+                    user,
+                    host_name,
+                    cache,
+                    auth_sender,
+                    &mut progress,
+                    timeout,
+                )
+                .await?
+            } else if !tried_password && progress.methods.contains(&MethodKind::Password) {
+                tried_password = true;
+                let prompt = password_prompt(user, host_name);
+                let password = {
+                    let _one_prompt_at_a_time = cache.lock().await;
+                    prompt_credential(prompt, false, auth_sender).await?
+                };
+                let result = net(
+                    timeout,
+                    handle.authenticate_password(user, password.as_str()),
+                )
+                .await?
+                .context("Password authentication failed")?;
+                progress.record(result)
+            } else {
+                break;
+            };
+        if success {
+            tracing::debug!(host = host_name, user, "authenticated interactively");
             return Ok(());
         }
+        if progress.partial {
+            (tried_interactive, tried_password) = (false, false);
+        }
+        progress.partial |= was_partial;
     }
 
     anyhow::bail!("All authentication methods exhausted for user '{}'", user)
+}
+
+/// What the server has said so far about how to get in.
+struct Progress {
+    /// Methods it listed in its last refusal.
+    methods: MethodSet,
+    /// A method was accepted and more are required.
+    partial: bool,
+}
+
+impl Progress {
+    /// Note one answer; `true` when authentication is complete.
+    fn record(&mut self, result: AuthResult) -> bool {
+        match result {
+            AuthResult::Success => true,
+            AuthResult::Failure {
+                remaining_methods,
+                partial_success,
+            } => {
+                self.methods = remaining_methods;
+                self.partial |= partial_success;
+                false
+            }
+        }
+    }
+
+    /// A key was accepted and the server now wants something else.
+    fn keys_done(&self) -> bool {
+        self.partial && !self.methods.contains(&MethodKind::PublicKey)
+    }
+}
+
+/// Most `keyboard-interactive` rounds and prompts per round a server gets.
+const MAX_INTERACTIVE_ROUNDS: usize = 8;
+const MAX_INTERACTIVE_PROMPTS: usize = 8;
+
+/// One `keyboard-interactive` exchange. The prompt lock is held from the first
+/// question to the end, so another host's prompts do not interleave.
+async fn try_keyboard_interactive(
+    handle: &mut Handle<SshHandler>,
+    user: &str,
+    host_name: &str,
+    cache: &SharedPassphraseCache,
+    auth_sender: Option<&SshAuthSender>,
+    progress: &mut Progress,
+    timeout: Duration,
+) -> Result<bool> {
+    let failed = "Keyboard-interactive authentication failed";
+    let mut reply = net(
+        timeout,
+        handle.authenticate_keyboard_interactive_start(user, None),
+    )
+    .await?
+    .context(failed)?;
+    let mut one_prompt_at_a_time = None;
+    for _ in 0..MAX_INTERACTIVE_ROUNDS {
+        let (name, instructions, prompts) = match reply {
+            KeyboardInteractiveAuthResponse::Success => return Ok(true),
+            KeyboardInteractiveAuthResponse::Failure {
+                remaining_methods,
+                partial_success,
+            } => {
+                return Ok(progress.record(AuthResult::Failure {
+                    remaining_methods,
+                    partial_success,
+                }))
+            }
+            KeyboardInteractiveAuthResponse::InfoRequest {
+                name,
+                instructions,
+                prompts,
+            } => (name, instructions, prompts),
+        };
+        anyhow::ensure!(
+            prompts.len() <= MAX_INTERACTIVE_PROMPTS,
+            "server asked {} questions at once",
+            prompts.len()
+        );
+        let mut answers = Vec::with_capacity(prompts.len());
+        for (i, p) in prompts.iter().enumerate() {
+            if one_prompt_at_a_time.is_none() {
+                one_prompt_at_a_time = Some(cache.lock().await);
+            }
+            let heading = if i == 0 {
+                [name.as_str(), instructions.as_str()]
+            } else {
+                ["", ""]
+            };
+            let prompt = interactive_prompt(user, host_name, heading, &p.prompt);
+            let answer = prompt_credential(prompt, p.echo, auth_sender).await?;
+            answers.push(answer.as_str().to_string());
+        }
+        reply = net(
+            timeout,
+            handle.authenticate_keyboard_interactive_respond(answers),
+        )
+        .await?
+        .context(failed)?;
+    }
+    Ok(false)
+}
+
+/// Server text is untrusted: escape control characters, bound its length and
+/// say which host is asking.
+fn interactive_prompt(user: &str, host_name: &str, heading: [&str; 2], prompt: &str) -> String {
+    let mut out = String::new();
+    for line in heading.iter().filter(|s| !s.trim().is_empty()) {
+        out.push_str(&crate::util::sanitize(&crate::util::truncate(
+            line.trim_end(),
+            200,
+        )));
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "{user}@{host_name} {}",
+        crate::util::sanitize(&crate::util::truncate(prompt, 200))
+    ));
+    out
 }
 
 /// Try every key held by the agent at `SSH_AUTH_SOCK`. Agent errors are
@@ -176,6 +339,7 @@ async fn try_agent(
     identity_files: &[PathBuf],
     identities_only: bool,
     rsa_hash: Option<russh::keys::HashAlg>,
+    progress: &mut Progress,
     timeout: Duration,
 ) -> Result<bool> {
     use russh::keys::agent::{client::AgentClient, AgentIdentity};
@@ -206,6 +370,9 @@ async fn try_agent(
         _ => allowed.len(),
     });
     for id in identities {
+        if progress.keys_done() {
+            break;
+        }
         let AgentIdentity::PublicKey { key, .. } = id else {
             continue;
         };
@@ -223,8 +390,11 @@ async fn try_agent(
         )
         .await?
         {
-            Ok(r) if r.success() => return Ok(true),
-            Ok(_) => {}
+            Ok(r) => {
+                if progress.record(r) {
+                    return Ok(true);
+                }
+            }
             Err(e) => tracing::debug!("ssh-agent auth attempt failed: {e}"),
         }
     }
@@ -245,7 +415,7 @@ async fn unlock_key(
         return Ok(russh::keys::load_secret_key(path, Some(pp.as_str())).ok());
     }
     let prompt = format!("Enter passphrase for {}: ", path.display());
-    let secret = prompt_credential(prompt, auth_sender).await?;
+    let secret = prompt_credential(prompt, false, auth_sender).await?;
     if secret.as_str().is_empty() {
         return Ok(None);
     }
@@ -277,24 +447,63 @@ fn is_encrypted_key(path: &Path) -> bool {
 
 /// Resolve a credential prompt to a `SecretString`, either via the TUI auth
 /// bridge (when `sender` is `Some`) or via `rpassword` on the CLI path.
-async fn prompt_credential(prompt: String, sender: Option<&SshAuthSender>) -> Result<SecretString> {
+async fn prompt_credential(
+    prompt: String,
+    echo: bool,
+    sender: Option<&SshAuthSender>,
+) -> Result<SecretString> {
     match sender {
         Some(tx) => {
             let (responder, receiver) = tokio::sync::oneshot::channel::<String>();
-            tx.send(SshAuthRequest { prompt, responder })
-                .map_err(|_| anyhow::anyhow!("TUI auth bridge closed before prompt was sent"))?;
+            tx.send(SshAuthRequest {
+                prompt,
+                echo,
+                responder,
+            })
+            .map_err(|_| anyhow::anyhow!("TUI auth bridge closed before prompt was sent"))?;
             await_credential(receiver, auth_popup_timeout()).await
         }
         None => {
             // Blocking TTY read: keep it off the async worker threads.
             let p = prompt.clone();
-            let pw = tokio::task::spawn_blocking(move || rpassword::prompt_password(&p))
-                .await
-                .context("credential prompt task failed")?
-                .with_context(|| format!("Failed to read credential: {prompt}"))?;
+            let pw = tokio::task::spawn_blocking(move || {
+                if echo {
+                    prompt_visible(&p)
+                } else {
+                    rpassword::prompt_password(&p)
+                }
+            })
+            .await
+            .context("credential prompt task failed")?
+            .with_context(|| format!("Failed to read credential: {prompt}"))?;
             Ok(SecretString::new(pw))
         }
     }
+}
+
+/// Ask on the terminal with the answer visible, like `rpassword` does for
+/// hidden ones: through the controlling terminal, not a redirected stdin.
+fn prompt_visible(prompt: &str) -> std::io::Result<String> {
+    use std::io::{BufRead, Write};
+    #[cfg(unix)]
+    let (input, mut output) = {
+        let tty = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")?;
+        (tty.try_clone()?, tty)
+    };
+    #[cfg(not(unix))]
+    let (input, mut output) = (std::io::stdin(), std::io::stderr());
+    write!(output, "{prompt}")?;
+    output.flush()?;
+    let mut line = String::new();
+    #[cfg(unix)]
+    std::io::BufReader::new(input).read_line(&mut line)?;
+    #[cfg(not(unix))]
+    input.lock().read_line(&mut line)?;
+    line.truncate(line.trim_end_matches(['\r', '\n']).len());
+    Ok(line)
 }
 
 /// How long a TUI credential popup may stay unanswered (ADR 0001 §c).
@@ -342,19 +551,18 @@ async fn net<F: std::future::Future>(timeout: Duration, fut: F) -> Result<F::Out
     })
 }
 
-/// Try public-key auth with a loaded key. Returns true if auth succeeded.
+/// Try public-key auth with a loaded key.
 async fn try_pubkey(
     handle: &mut Handle<SshHandler>,
     user: &str,
     key: PrivateKey,
     rsa_hash: Option<russh::keys::HashAlg>,
     timeout: Duration,
-) -> Result<bool> {
+) -> Result<AuthResult> {
     let key = PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash);
-    let authed = net(timeout, handle.authenticate_publickey(user, key))
+    net(timeout, handle.authenticate_publickey(user, key))
         .await?
-        .context("Public key authentication error")?;
-    Ok(authed.success())
+        .context("Public key authentication error")
 }
 
 #[cfg(test)]
@@ -457,6 +665,29 @@ mod tests {
     }
 
     #[test]
+    fn interactive_prompt_names_host_and_escapes_server_text() {
+        let p = interactive_prompt("u", "web", ["Duo\x1b[2J", ""], "Code: ");
+        assert_eq!(p, "Duo\\u{1b}[2J\nu@web Code: ");
+    }
+
+    #[test]
+    fn keys_stop_only_after_a_partial_success_without_publickey() {
+        let mut p = Progress {
+            methods: MethodSet::empty(),
+            partial: false,
+        };
+        let refused = |partial_success| AuthResult::Failure {
+            remaining_methods: MethodSet::from(&[MethodKind::KeyboardInteractive][..]),
+            partial_success,
+        };
+        assert!(!p.record(refused(false)));
+        assert!(!p.keys_done());
+        assert!(!p.record(refused(true)));
+        assert!(p.keys_done());
+        assert!(p.record(AuthResult::Success));
+    }
+
+    #[test]
     fn test_password_prompt_contains_real_hostname() {
         let prompt = password_prompt("alice", "web-prod-1");
         assert!(
@@ -490,9 +721,13 @@ mod tests {
                 .expect("responder accepted");
         });
 
-        let secret = prompt_credential("Enter passphrase for /fake/key: ".to_string(), Some(&tx))
-            .await
-            .expect("TUI bridge path returns a SecretString");
+        let secret = prompt_credential(
+            "Enter passphrase for /fake/key: ".to_string(),
+            false,
+            Some(&tx),
+        )
+        .await
+        .expect("TUI bridge path returns a SecretString");
 
         responder_task.await.unwrap();
         assert_eq!(secret.as_str(), expected);
@@ -509,8 +744,12 @@ mod tests {
             drop(req.responder);
         });
 
-        let result =
-            prompt_credential("Enter passphrase for /fake/key: ".to_string(), Some(&tx)).await;
+        let result = prompt_credential(
+            "Enter passphrase for /fake/key: ".to_string(),
+            false,
+            Some(&tx),
+        )
+        .await;
 
         consumer.await.unwrap();
         assert!(
@@ -579,6 +818,7 @@ mod tests {
             let _g = c.lock().await;
             let (responder, receiver) = tokio::sync::oneshot::channel::<String>();
             tx.send(SshAuthRequest {
+                echo: false,
                 prompt: "p".into(),
                 responder,
             })
