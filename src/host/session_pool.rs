@@ -35,6 +35,18 @@ pub trait SessionPool: Send + Sync {
     /// Execute a command on the named host and return its stdout/stderr/exit.
     async fn exec(&self, host_alias: &str, cmd: &str, timeout_secs: u64) -> Result<RemoteOutput>;
 
+    /// `exec` that stops the command when `cancel` is set.
+    async fn exec_cancellable(
+        &self,
+        host_alias: &str,
+        cmd: &str,
+        timeout_secs: u64,
+        cancel: &CancelFlag,
+    ) -> Result<RemoteOutput>;
+
+    /// Disconnect every session.
+    async fn close(&self);
+
     /// Upload a local file to a remote host via SFTP.
     async fn upload(
         &self,
@@ -230,6 +242,20 @@ pub struct RusshSessionPool {
 impl SessionPool for RusshSessionPool {
     async fn exec(&self, host_alias: &str, cmd: &str, timeout_secs: u64) -> Result<RemoteOutput> {
         RusshSessionPool::exec(self, host_alias, cmd, timeout_secs).await
+    }
+
+    async fn exec_cancellable(
+        &self,
+        host_alias: &str,
+        cmd: &str,
+        timeout_secs: u64,
+        cancel: &CancelFlag,
+    ) -> Result<RemoteOutput> {
+        RusshSessionPool::exec_cancellable(self, host_alias, cmd, timeout_secs, cancel).await
+    }
+
+    async fn close(&self) {
+        RusshSessionPool::close(self).await
     }
 
     async fn upload(
@@ -723,10 +749,16 @@ impl RusshSessionPool {
 
     /// Close all sessions gracefully.
     pub async fn shutdown(self) {
-        for tx in self.proxy_cancels.into_inner().unwrap() {
+        self.close().await;
+    }
+
+    async fn close(&self) {
+        let proxies = std::mem::take(&mut *self.proxy_cancels.lock().unwrap());
+        for tx in proxies {
             let _ = tx.send(());
         }
-        for (_, handle) in self.sessions.into_inner().unwrap() {
+        let sessions = std::mem::take(&mut *self.sessions.write().unwrap());
+        for (_, handle) in sessions {
             let _ = handle
                 .disconnect(russh::Disconnect::ByApplication, "", "en")
                 .await;

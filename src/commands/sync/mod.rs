@@ -15,7 +15,7 @@ use tokio::sync::Semaphore;
 use crate::commands::report::{CommandReport, HostOutcome, ProgressSink};
 use crate::config::schema::HostEntry;
 use crate::host::pool::SshPool;
-use crate::host::session_pool::{RusshSessionPool, SessionPool};
+use crate::host::session_pool::SessionPool;
 use crate::output::printer;
 use crate::output::summary::SyncSummary;
 
@@ -260,17 +260,9 @@ async fn sync_inner(
     }
 
     // ── Phase 1: expand directory paths (steps 3.5 + 3.6) ──────────────────
-    // Coerce `Arc<RusshSessionPool>` → `Arc<dyn SessionPool>` once; the four
-    // phase helpers + `sync_path_across` take the trait object so test code
-    // can substitute a `MockSessionPool` (audit §2.8 HIGH ×2). The two-step
-    // binding lets `CoerceUnsized` fire on the second assignment (a direct
-    // `Arc::clone(..) as Arc<dyn _>` cast is rejected; unsized coercion
-    // requires the destination type to be inferred from context, not via `as`).
-    let concrete: Arc<RusshSessionPool> = Arc::clone(&pool.session_pool);
-    let sessions: Arc<dyn SessionPool> = concrete;
+    let sessions = Arc::clone(&pool.session_pool);
     // Phases 1–4 run in one block so every exit path reaches the shutdown
-    // below, and `sessions` is dropped first: `SshPool::shutdown` can only
-    // close the SSH sessions while it holds the sole reference (B72).
+    // below (B72).
     let phases: Result<()> = async {
         expand_paths(
             ctx,
@@ -329,7 +321,6 @@ async fn sync_inner(
         .await
     }
     .await;
-    drop(sessions);
 
     let failed_host_names: Vec<String> = {
         let mut names = Vec::new();

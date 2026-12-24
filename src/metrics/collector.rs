@@ -26,7 +26,7 @@ pub async fn collect_pooled(
     enabled: &[String],
     check_paths: &[(String, String)], // (path, label)
     timeout_secs: u64,
-    sessions: std::sync::Arc<crate::host::session_pool::RusshSessionPool>,
+    sessions: std::sync::Arc<dyn crate::host::session_pool::SessionPool>,
 ) -> Result<CollectionResult> {
     let mut result = serde_json::Map::new();
     result.insert("schema_version".to_string(), Value::Number(1.into()));

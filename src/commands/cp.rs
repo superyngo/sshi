@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::host::sftp::UploadAttrs;
 use anyhow::{bail, Result};
 
+use crate::config::schema::HostEntry;
 use crate::host::pool::SshPool;
 use crate::output::printer;
 use crate::output::report::maybe_write_report;
@@ -24,7 +25,7 @@ use super::Context;
 
 /// A single planned file transfer: local source → remote destination path.
 #[derive(Debug, Clone)]
-struct Transfer {
+pub(crate) struct Transfer {
     local: PathBuf,
     remote: String,
 }
@@ -42,7 +43,6 @@ pub async fn cp_core(
 
     let hosts = ctx.resolve_hosts()?;
     let executed_at = chrono::Utc::now().to_rfc3339();
-    let targets: Vec<String> = hosts.iter().map(|h| h.name.clone()).collect();
 
     // Probe SCP/SFTP capability during setup (cp transfers exclusively via SFTP).
     let (pool, _connected) = SshPool::setup_with_options(
@@ -55,6 +55,32 @@ pub async fn cp_core(
     )
     .await?;
 
+    cp_on(
+        ctx,
+        &hosts,
+        pool,
+        &transfers,
+        local,
+        remote_base,
+        executed_at,
+        progress,
+    )
+    .await
+}
+
+/// [`cp_core`] after connecting: everything that works on the pool.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn cp_on(
+    ctx: &Context,
+    hosts: &[Arc<HostEntry>],
+    pool: SshPool,
+    transfers: &[Transfer],
+    local: &str,
+    remote_base: String,
+    executed_at: String,
+    progress: Option<&dyn ProgressSink>,
+) -> Result<CpReport> {
+    let targets: Vec<String> = hosts.iter().map(|h| h.name.clone()).collect();
     let mut host_results: Vec<CpHostResult> = Vec::new();
 
     for (name, err) in pool.failed_hosts() {
@@ -112,12 +138,12 @@ pub async fn cp_core(
         });
     }
 
-    let reachable = pool.filter_sftp_capable(&hosts);
+    let reachable = pool.filter_sftp_capable(hosts);
 
     let mut fan = FanOut::new(&pool);
     for host in &reachable {
         let task_host = Arc::clone(host);
-        let transfers = transfers.clone();
+        let transfers = transfers.to_vec();
         let timeout = ctx.timeout;
         let sessions = pool.session_pool.clone();
         fan.spawn(host, progress, async move {
@@ -303,7 +329,7 @@ pub async fn run(
 ///   copied to that exact path (rename); otherwise files land under the base by
 ///   name.
 /// - A directory is copied recursively, preserving its own name under the base.
-fn plan_transfers(local: &str, remote: Option<&str>) -> Result<Vec<Transfer>> {
+pub(crate) fn plan_transfers(local: &str, remote: Option<&str>) -> Result<Vec<Transfer>> {
     let matches = expand_glob(local)?;
     let multi = matches.len() > 1;
     let base = remote.unwrap_or("~");

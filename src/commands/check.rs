@@ -21,7 +21,7 @@ use super::report::{
 use super::Context;
 
 /// Per-host check configuration: (enabled_metrics, check_paths).
-type HostCheckConfig = (Vec<String>, Vec<(String, String)>);
+pub(crate) type HostCheckConfig = (Vec<String>, Vec<(String, String)>);
 
 /// Pure command core: resolves targets, dispatches per-host metric collection,
 /// writes snapshot rows to the DB, and returns a typed `CheckReport`.
@@ -42,15 +42,9 @@ pub async fn check_core(
     let host_configs = build_host_check_configs(ctx, &hosts, names);
 
     let run_start = chrono::Utc::now();
-    let now_ts = run_start.timestamp();
     let executed_at = run_start.to_rfc3339();
     let targets: Vec<String> = hosts.iter().map(|h| h.name.clone()).collect();
-    let enabled_metrics: Vec<String> = host_configs
-        .values()
-        .flat_map(|(enabled, _)| enabled.iter().cloned())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let enabled_metrics = enabled_union(&host_configs);
 
     if host_configs.is_empty() {
         return Ok(CheckReport {
@@ -69,6 +63,23 @@ pub async fn check_core(
         ctx.auth_sender.clone(),
     )
     .await?;
+
+    check_on(ctx, &hosts, &host_configs, pool, run_start, progress).await
+}
+
+/// [`check_core`] after connecting: everything that works on the pool.
+pub(crate) async fn check_on(
+    ctx: &Context,
+    hosts: &[Arc<HostEntry>],
+    host_configs: &HashMap<String, HostCheckConfig>,
+    pool: SshPool,
+    run_start: chrono::DateTime<chrono::Utc>,
+    progress: Option<&dyn ProgressSink>,
+) -> Result<CheckReport> {
+    let now_ts = run_start.timestamp();
+    let executed_at = run_start.to_rfc3339();
+    let targets: Vec<String> = hosts.iter().map(|h| h.name.clone()).collect();
+    let enabled_metrics = enabled_union(host_configs);
 
     let mut results: Vec<CheckHostResult> = Vec::new();
 
@@ -116,7 +127,7 @@ pub async fn check_core(
         });
     }
 
-    let reachable = pool.filter_reachable(&hosts);
+    let reachable = pool.filter_reachable(hosts);
 
     let mut fan = FanOut::new(&pool);
     for host in &reachable {
@@ -367,7 +378,17 @@ pub async fn run(
 /// Build per-host check configuration from the `--name`-selected entries.
 /// Target mode only selects hosts; every targeted host gets the same merged
 /// metrics/paths from the named (or "default") [[check]] entries.
-fn build_host_check_configs(
+/// The metrics any host collects, sorted.
+fn enabled_union(host_configs: &HashMap<String, HostCheckConfig>) -> Vec<String> {
+    host_configs
+        .values()
+        .flat_map(|(enabled, _)| enabled.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+pub(crate) fn build_host_check_configs(
     ctx: &Context,
     hosts: &[Arc<HostEntry>],
     names: &[String],
