@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-24
 
+- refactor: the results popup, View data and operation launching moved out of `app.rs` into `src/tui/app/` (B116)
 - refactor: the entry form and direct popups share one list editor and picker; entry form and editors moved out of `config_tab.rs`; the direct `enabled` picker now dims option descriptions like the form does (B116)
 - refactor: one decide path for recursive and flat sync (B116)
 - perf: stay fast as history, files and output grow (B111): the latest snapshots are read by id instead of scanning the history; retention uses a new index; `sync` copies several files at once within the concurrency limits and no longer re-creates existing folders; each output stream of a remote command is cut at 10 MiB with a marker, and `check` and `sync` report an error instead of parsing cut output
