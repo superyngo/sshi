@@ -40,9 +40,7 @@ impl App {
                             "skipped" => HostStatus::Skipped,
                             _ => HostStatus::Error,
                         };
-                        let time_str = chrono::DateTime::from_timestamp(r.ts, 0)
-                            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
-                            .unwrap_or_else(|| r.ts.to_string());
+                        let time_str = crate::util::format_utc(r.ts);
                         LogHostResult {
                             host: r.host.clone(),
                             status,

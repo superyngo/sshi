@@ -101,9 +101,7 @@ pub async fn run(
         return Ok(());
     }
     for r in &rows {
-        let time = chrono::DateTime::from_timestamp(r.ts, 0)
-            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
-            .unwrap_or_else(|| r.ts.to_string());
+        let time = crate::util::format_utc(r.ts);
         let duration = r
             .duration_ms
             .map(|ms| format!(" ({:.1}s)", ms as f64 / 1000.0))
@@ -155,9 +153,7 @@ pub async fn run(
                     "skipped" => HostStatus::Skipped,
                     _ => HostStatus::Error,
                 };
-                let time_str = chrono::DateTime::from_timestamp(r.ts, 0)
-                    .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
-                    .unwrap_or_else(|| r.ts.to_string());
+                let time_str = crate::util::format_utc(r.ts);
                 LogHostResult {
                     host: r.host.clone(),
                     status,

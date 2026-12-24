@@ -2,6 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
+/// A stored epoch time for log listings, labelled as UTC. Falls back to the
+/// number when it is out of range.
+pub fn format_utc(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .unwrap_or_else(|| ts.to_string())
+}
+
 /// Expand a leading `~`, `~/…`, or `~\…` in `p` to the user's home directory.
 ///
 /// Windows shells (cmd / PowerShell) do not expand `~`, and TUI text fields
