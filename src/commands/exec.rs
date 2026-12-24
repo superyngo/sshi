@@ -1,12 +1,16 @@
 //! Execute scripts or commands on remote hosts with shell wrapping.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{bail, Result};
 
 use crate::config::schema::ShellType;
+use crate::host::cancel::CancelFlag;
 use crate::host::pool::SshPool;
+use crate::host::session_pool::{Interrupted, RemoteOutput};
+use crate::host::sftp::UploadAttrs;
 use crate::host::shell;
 use crate::output::printer;
 use crate::output::report::maybe_write_report;
@@ -64,6 +68,8 @@ pub async fn exec_core(
         ctx.auth_sender.clone(),
     )
     .await?;
+
+    ctx.cancel.arm();
 
     let mut host_results: Vec<ExecHostResult> = Vec::new();
 
@@ -125,8 +131,18 @@ pub async fn exec_core(
         let script_path = script_path.to_path_buf();
         let timeout = ctx.timeout;
         let sessions = pool.session_pool.clone();
+        let cancel = ctx.cancel.clone();
         fan.spawn(host, progress, async move {
-            exec_on_host_pooled(&task_host, &script_path, timeout, keep, sudo, sessions).await
+            exec_on_host_pooled(
+                &task_host,
+                &script_path,
+                timeout,
+                keep,
+                sudo,
+                sessions,
+                &cancel,
+            )
+            .await
         });
     }
 
@@ -135,71 +151,66 @@ pub async fn exec_core(
         let ms = elapsed.as_millis() as u64;
         let now = chrono::Utc::now().timestamp();
 
-        match result {
-            Ok(exec_stdout) => {
-                let first_line = exec_stdout.lines().next().unwrap_or("").to_string();
-                let detail = if first_line.is_empty() {
-                    format!("ok ({:.1}s)", elapsed.as_secs_f64())
-                } else {
-                    format!("ok ({:.1}s) — {}", elapsed.as_secs_f64(), first_line)
-                };
-                if let Some(p) = progress {
-                    p.host_completed(&host.name, HostStatus::Online, &detail, ms);
+        // B96: a failed or stopped script keeps the output it produced.
+        let (stdout, stderr, error) = match result {
+            Ok(out) if out.success => (out.stdout, out.stderr, None),
+            Ok(out) => {
+                let mut error = format!("Script failed (exit {})", out.exit_code.unwrap_or(-1));
+                if !out.stderr.trim().is_empty() {
+                    error = format!("{error}: {}", out.stderr.trim());
                 }
-                let stdout_preview = exec_stdout
-                    .lines()
-                    .next()
-                    .filter(|l| !l.trim().is_empty())
-                    .map(|l| l.trim_end());
-
-                crate::commands::report::record_operation_log(
-                    &ctx.db,
-                    now,
-                    "exec",
-                    &host.name,
-                    script,
-                    HostStatus::Online,
-                    elapsed.as_millis() as i64,
-                    None,
-                    stdout_preview,
-                )
-                .await;
-                host_results.push(ExecHostResult {
-                    host: host.name.clone(),
-                    status: HostStatus::Online,
-                    duration_ms: Some(ms),
-                    detail,
-                    stdout: exec_stdout,
-                    stderr: String::new(),
-                });
+                (out.stdout, out.stderr, Some(error))
             }
             Err(e) => {
-                let detail = format!("error ({:.1}s) — {}", elapsed.as_secs_f64(), e);
-                if let Some(p) = progress {
-                    p.host_completed(&host.name, HostStatus::Error, &detail, ms);
+                let (stdout, mut stderr) = e
+                    .downcast_ref::<Interrupted>()
+                    .map(|i| (i.stdout.clone(), i.stderr.clone()))
+                    .unwrap_or_default();
+                if !stderr.is_empty() && !stderr.ends_with('\n') {
+                    stderr.push('\n');
                 }
-                crate::commands::report::record_operation_log(
-                    &ctx.db,
-                    now,
-                    "exec",
-                    &host.name,
-                    script,
-                    HostStatus::Error,
-                    elapsed.as_millis() as i64,
-                    Some(&e.to_string()),
-                    None,
-                )
-                .await;
-                host_results.push(ExecHostResult {
-                    host: host.name.clone(),
-                    status: HostStatus::Error,
-                    duration_ms: Some(ms),
-                    detail,
-                    stdout: String::new(),
-                    stderr: e.to_string(),
-                });
+                stderr.push_str(&e.to_string());
+                (stdout, stderr, Some(e.to_string()))
             }
+        };
+        let first_line = stdout.lines().next().filter(|l| !l.trim().is_empty());
+        let (status, mut detail) = match &error {
+            None => (
+                HostStatus::Online,
+                format!("ok ({:.1}s)", elapsed.as_secs_f64()),
+            ),
+            Some(error) => (
+                HostStatus::Error,
+                format!("error ({:.1}s) — {}", elapsed.as_secs_f64(), error),
+            ),
+        };
+        if let Some(line) = first_line {
+            detail = format!("{detail} — {line}");
         }
+        if let Some(p) = progress {
+            p.host_completed(&host.name, status, &detail, ms);
+        }
+        let first_line = first_line.map(|l| l.trim_end().to_string());
+        crate::commands::report::record_operation_log(
+            &ctx.db,
+            now,
+            "exec",
+            &host.name,
+            script,
+            status,
+            elapsed.as_millis() as i64,
+            error.as_deref(),
+            first_line.as_deref(),
+        )
+        .await;
+        host_results.push(ExecHostResult {
+            host: host.name.clone(),
+            status,
+            duration_ms: Some(ms),
+            detail,
+            stdout,
+            stderr,
+        });
     }
 
     pool.shutdown().await;
@@ -275,7 +286,8 @@ async fn exec_on_host_pooled(
     keep: bool,
     sudo: bool,
     sessions: std::sync::Arc<crate::host::session_pool::RusshSessionPool>,
-) -> Result<String> {
+    cancel: &CancelFlag,
+) -> Result<RemoteOutput> {
     if sudo {
         // Refuse before uploading anything: Windows `--sudo` is unsupported (B31).
         shell::sudo_wrap(host.shell, "")?;
@@ -286,20 +298,32 @@ async fn exec_on_host_pooled(
         .and_then(|n| n.to_str())
         .unwrap_or("sshi_script");
 
-    let suffix = format!("sshi_{}_{}", std::process::id(), script_name);
+    // Unique per upload: two entries may name the same machine.
+    static UPLOADS: AtomicU64 = AtomicU64::new(0);
+    let suffix = format!(
+        "sshi_{}_{}_{}",
+        std::process::id(),
+        UPLOADS.fetch_add(1, Ordering::Relaxed),
+        script_name
+    );
+    // Private to the user: a script may carry secrets (ignored on Windows).
+    let attrs = UploadAttrs {
+        mode: Some(0o700),
+        ..Default::default()
+    };
 
     // Upload — for Sh shells, try /tmp first then fall back to ~/ (like scp_probe)
     let remote_path = if host.shell == ShellType::Sh {
         let primary = format!("{}/{}", temp_dir, suffix);
         match sessions
-            .upload(host, script_path, &primary, Default::default(), timeout)
+            .upload(host, script_path, &primary, attrs, timeout)
             .await
         {
             Ok(()) => primary,
             Err(_) => {
                 let fallback = format!("~/{}", suffix);
                 sessions
-                    .upload(host, script_path, &fallback, Default::default(), timeout)
+                    .upload(host, script_path, &fallback, attrs, timeout)
                     .await?;
                 fallback
             }
@@ -307,7 +331,7 @@ async fn exec_on_host_pooled(
     } else {
         let path = format!("{}/{}", temp_dir, suffix);
         sessions
-            .upload(host, script_path, &path, Default::default(), timeout)
+            .upload(host, script_path, &path, attrs, timeout)
             .await?;
         path
     };
@@ -316,18 +340,7 @@ async fn exec_on_host_pooled(
     // local script's file name, which may contain spaces or shell syntax.
     let remote_path_quoted = crate::host::quote::quote_path(host.shell, &remote_path)?;
 
-    // Make executable (sh only)
-    if host.shell == ShellType::Sh {
-        sessions
-            .exec(
-                &host.ssh_host,
-                &format!("chmod +x {}", remote_path_quoted),
-                timeout,
-            )
-            .await?;
-    }
-
-    // Execute
+    // The upload is in place: from here every path goes through the cleanup.
     let exec_cmd = match host.shell {
         ShellType::Sh | ShellType::Cmd => remote_path_quoted.clone(),
         ShellType::PowerShell => format!("powershell -File {}", remote_path_quoted),
@@ -339,7 +352,9 @@ async fn exec_on_host_pooled(
         exec_cmd
     };
 
-    let output = sessions.exec(&host.ssh_host, &exec_cmd, timeout).await?;
+    let output = sessions
+        .exec_cancellable(&host.ssh_host, &exec_cmd, timeout, cancel)
+        .await;
 
     // Cleanup (unless --keep)
     if !keep {
@@ -351,15 +366,7 @@ async fn exec_on_host_pooled(
         let _ = sessions.exec(&host.ssh_host, &rm_cmd, timeout).await;
     }
 
-    if output.success {
-        Ok(output.stdout)
-    } else {
-        bail!(
-            "Script failed (exit {}): {}",
-            output.exit_code.unwrap_or(-1),
-            output.stderr.trim()
-        );
-    }
+    output
 }
 
 async fn get_expanded_temp_dir_pooled(

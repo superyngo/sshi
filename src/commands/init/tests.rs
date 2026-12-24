@@ -55,6 +55,7 @@ fn build_ctx(tmp: &TempDir) -> Context {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     crate::state::db::migrate_for_test(&conn);
     Context {
+        cancel: Default::default(),
         config: Arc::new(crate::config::schema::AppConfig::default()),
         config_path: Some(tmp.path().join("config.toml")),
         db: crate::state::db::DbHandle::new(conn),
@@ -293,6 +294,7 @@ async fn init_core_marks_stale_hosts_for_removal() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     crate::state::db::migrate_for_test(&conn);
     let ctx = Context {
+        cancel: Default::default(),
         config: Arc::new(config),
         config_path: Some(config_path.clone()),
         db: crate::state::db::DbHandle::new(conn),

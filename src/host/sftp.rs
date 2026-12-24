@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use russh::client::Handle;
 use russh_sftp::client::error::Error as SftpError;
-use russh_sftp::client::{RawSftpSession, SftpSession};
+use russh_sftp::client::{Config as SftpConfig, RawSftpSession, SftpSession};
 use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode};
 use tokio::io::AsyncWriteExt;
 
@@ -37,12 +37,32 @@ pub async fn remote_home_dir(
     };
 
     let out = super::session_pool::exec_on_handle(handle, cmd, timeout).await?;
-    Ok(out.stdout.trim().to_string())
+    home_from_output(out.success, &out.stdout)
+}
+
+/// An empty or failed lookup is not a home directory: `~/x` would become `/x`.
+fn home_from_output(success: bool, stdout: &str) -> Result<String> {
+    let home = stdout.trim();
+    if !success || home.is_empty() {
+        anyhow::bail!("Cannot determine the remote home directory");
+    }
+    Ok(home.to_string())
+}
+
+/// Give each SFTP request `timeout` instead of the library's own 10 s.
+fn sftp_config(timeout: Duration) -> SftpConfig {
+    SftpConfig {
+        request_timeout_secs: timeout.as_secs(),
+        ..Default::default()
+    }
 }
 
 /// Open an SFTP session on the given SSH handle.
 /// Unbounded: callers use `session_pool::open_sftp_bounded`.
-pub(crate) async fn open_sftp(handle: &Handle<SshHandler>) -> Result<SftpSession> {
+pub(crate) async fn open_sftp(
+    handle: &Handle<SshHandler>,
+    timeout: Duration,
+) -> Result<SftpSession> {
     let channel = handle
         .channel_open_session()
         .await
@@ -53,7 +73,7 @@ pub(crate) async fn open_sftp(handle: &Handle<SshHandler>) -> Result<SftpSession
         .await
         .context("Failed to request SFTP subsystem")?;
 
-    SftpSession::new(channel.into_stream())
+    SftpSession::new_with_config(channel.into_stream(), sftp_config(timeout))
         .await
         .context("Failed to create SFTP session")
 }
@@ -215,6 +235,7 @@ fn posix_rename_payload(from: &str, to: &str) -> Vec<u8> {
 /// (`Ok(None)` otherwise).
 pub(crate) async fn open_rename_channel(
     handle: &Handle<SshHandler>,
+    timeout: Duration,
 ) -> Result<Option<RenameChannel>> {
     let channel = handle
         .channel_open_session()
@@ -224,7 +245,7 @@ pub(crate) async fn open_rename_channel(
         .request_subsystem(true, "sftp")
         .await
         .context("Failed to request SFTP subsystem")?;
-    let raw = RawSftpSession::new(channel.into_stream());
+    let raw = RawSftpSession::new_with_config(channel.into_stream(), sftp_config(timeout));
     let version = raw.init().await.context("SFTP init failed")?;
     let supported = version
         .extensions
@@ -346,6 +367,7 @@ pub async fn upload(
         .await
         .context("SFTP upload open timed out")?
         .with_context(|| format!("SFTP upload open failed for {tmp}"))?;
+    let mut keep_tmp = false;
     let sent = async {
         copy_idle(&mut local_file, &mut remote_file, t).await?;
         step(t, "SFTP flush", remote_file.flush()).await?;
@@ -366,24 +388,36 @@ pub async fn upload(
                 .context("SFTP rename timed out")?;
         }
         // SFTP v3 rename refuses an existing target on OpenSSH; retry after
-        // removing it (brief gap, but never a truncated file).
-        if tokio::time::timeout(t, sftp.rename(&tmp, &resolved))
+        // removing it (brief gap, but never a truncated file). Only an explicit
+        // refusal counts: after a timeout the target may be perfectly fine.
+        let renamed = tokio::time::timeout(t, sftp.rename(&tmp, &resolved))
             .await
-            .ok()
-            .and_then(|r| r.ok())
-            .is_none()
-        {
-            let _ = tokio::time::timeout(t, sftp.remove_file(&resolved)).await;
-            tokio::time::timeout(t, sftp.rename(&tmp, &resolved))
-                .await
-                .context("SFTP rename timed out")??;
+            .context("SFTP rename timed out")?;
+        match renamed {
+            Ok(()) => {}
+            Err(SftpError::Status(_)) => {
+                let removed = tokio::time::timeout(t, sftp.remove_file(&resolved)).await;
+                // Unless the server refused the removal, the target may be
+                // gone, and the temp file is then the only copy on the host.
+                keep_tmp = !matches!(removed, Ok(Err(SftpError::Status(_))));
+                tokio::time::timeout(t, sftp.rename(&tmp, &resolved))
+                    .await
+                    .context("SFTP rename timed out")??;
+            }
+            Err(e) => return Err(e.into()),
         }
         anyhow::Ok(())
     }
     .await;
     if let Err(e) = sent {
-        let _ = tokio::time::timeout(t, sftp.remove_file(&tmp)).await;
-        return Err(e.context(format!("SFTP upload failed for {resolved}")));
+        let kept = if keep_tmp {
+            format!(" (new content left in {tmp})")
+        } else {
+            let _ = tokio::time::timeout(t, sftp.remove_file(&tmp)).await;
+            String::new()
+        };
+        // One message, so the reason survives callers that print only the top.
+        anyhow::bail!("SFTP upload failed for {resolved}: {e:#}{kept}");
     }
     Ok(())
 }

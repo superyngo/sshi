@@ -15,6 +15,7 @@ use russh::keys::PublicKeyOrCertificate;
 use russh_sftp::client::SftpSession;
 
 use super::auth::{authenticate, SharedPassphraseCache, SshAuthSender};
+use super::cancel::CancelFlag;
 use crate::config::schema::HostEntry;
 use crate::config::ssh_config::ResolvedHostConfig;
 
@@ -458,11 +459,32 @@ impl RusshSessionPool {
         cmd: &str,
         timeout_secs: u64,
     ) -> Result<RemoteOutput> {
+        self.exec_cancellable(host_alias, cmd, timeout_secs, &CancelFlag::default())
+            .await
+    }
+
+    /// [`RusshSessionPool::exec`] that stops the command when `cancel` is set,
+    /// and does not start it when it already is.
+    pub async fn exec_cancellable(
+        &self,
+        host_alias: &str,
+        cmd: &str,
+        timeout_secs: u64,
+        cancel: &CancelFlag,
+    ) -> Result<RemoteOutput> {
+        if cancel.is_cancelled() {
+            return Err(Interrupted {
+                cancelled: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            }
+            .into());
+        }
         let handle = self.handle(host_alias).await?;
 
         let started = std::time::Instant::now();
         tracing::debug!(host = host_alias, cmd = %crate::util::truncate(cmd, 200), "exec");
-        let out = exec_on_handle(&handle, cmd, Duration::from_secs(timeout_secs)).await;
+        let out = exec_until(&handle, cmd, Duration::from_secs(timeout_secs), cancel).await;
         let ms = started.elapsed().as_millis() as u64;
         match &out {
             Ok(o) => tracing::debug!(host = host_alias, exit = ?o.exit_code, ms, "exec done"),
@@ -523,7 +545,7 @@ impl RusshSessionPool {
         self.rename_cache
             .get_or_try_insert_with(host_alias, move || async move {
                 let opened =
-                    tokio::time::timeout(timeout, crate::host::sftp::open_rename_channel(&handle))
+                    tokio::time::timeout(timeout, crate::host::sftp::open_rename_channel(&handle, timeout))
                         .await;
                 match opened {
                     Ok(Ok(channel)) => {
@@ -859,7 +881,7 @@ async fn tcp_connect(host: &str, port: u16, timeout: Duration) -> Result<tokio::
 
 /// Bound SFTP subsystem negotiation by `timeout`.
 async fn open_sftp_bounded(handle: &Handle<SshHandler>, timeout: Duration) -> Result<SftpSession> {
-    tokio::time::timeout(timeout, crate::host::sftp::open_sftp(handle))
+    tokio::time::timeout(timeout, crate::host::sftp::open_sftp(handle, timeout))
         .await
         .map_err(|_| anyhow::anyhow!("SFTP channel open timed out after {}s", timeout.as_secs()))?
 }
@@ -1000,54 +1022,122 @@ async fn connect_via_proxy(
     Ok((target_handle, cancel_tx))
 }
 
+/// A command that hit its timeout or was cancelled, with the output it had
+/// produced until then (B96).
+#[derive(Debug)]
+pub struct Interrupted {
+    pub cancelled: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.cancelled {
+            "Command cancelled"
+        } else {
+            "Command execution timeout"
+        })
+    }
+}
+
+impl std::error::Error for Interrupted {}
+
+/// How long a signalled command gets to report its last output and exit.
+const SIGNAL_GRACE: Duration = Duration::from_secs(2);
+
+/// Output collected from an exec channel.
+#[derive(Default)]
+struct Collected {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    exit_code: Option<u32>,
+}
+
+impl Collected {
+    /// Read `channel` until it closes. Cancel-safe.
+    async fn drain(&mut self, channel: &mut russh::Channel<client::Msg>) {
+        while let Some(msg) = channel.wait().await {
+            match msg {
+                russh::ChannelMsg::Data { data } => self.stdout.extend_from_slice(&data),
+                russh::ChannelMsg::ExtendedData { data, ext: 1 } => {
+                    self.stderr.extend_from_slice(&data)
+                }
+                russh::ChannelMsg::ExitStatus { exit_status } => self.exit_code = Some(exit_status),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Execute a command on an open session handle and collect stdout/stderr/exit code.
 pub async fn exec_on_handle(
     handle: &Handle<SshHandler>,
     cmd: &str,
     timeout: Duration,
 ) -> Result<RemoteOutput> {
-    tokio::time::timeout(timeout, async {
-        let mut channel = handle
+    exec_until(handle, cmd, timeout, &CancelFlag::default()).await
+}
+
+/// [`exec_on_handle`] that also stops when `cancel` is set. A command stopped
+/// either way is sent `TERM` and fails with [`Interrupted`]. Closing the
+/// channel alone would leave it running on the host.
+async fn exec_until(
+    handle: &Handle<SshHandler>,
+    cmd: &str,
+    timeout: Duration,
+    cancel: &CancelFlag,
+) -> Result<RemoteOutput> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let start = async {
+        let channel = handle
             .channel_open_session()
             .await
             .context("Failed to open SSH channel")?;
-
         channel
             .exec(true, cmd)
             .await
             .context("Failed to exec command")?;
+        // Nothing is ever written to stdin: close it so readers finish.
+        channel.eof().await.context("Failed to close stdin")?;
+        anyhow::Ok(channel)
+    };
+    let mut channel = tokio::time::timeout_at(deadline, start)
+        .await
+        .context("Command execution timeout")??;
 
-        let mut stdout: Vec<u8> = Vec::new();
-        let mut stderr: Vec<u8> = Vec::new();
-        let mut exit_code: Option<u32> = None;
+    let mut out = Collected::default();
+    let stopped = tokio::select! {
+        _ = out.drain(&mut channel) => None,
+        _ = tokio::time::sleep_until(deadline) => Some(false),
+        _ = cancel.cancelled() => Some(true),
+    };
+    if stopped.is_some() {
+        let stop = async {
+            let _ = channel.signal(russh::Sig::TERM).await;
+            out.drain(&mut channel).await;
+        };
+        let _ = tokio::time::timeout(SIGNAL_GRACE, stop).await;
+        let _ = tokio::time::timeout(SIGNAL_GRACE, channel.close()).await;
+    }
 
-        loop {
-            match channel.wait().await {
-                Some(russh::ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
-                Some(russh::ChannelMsg::ExtendedData { data, ext: 1 }) => {
-                    stderr.extend_from_slice(&data);
-                }
-                Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
-                    exit_code = Some(exit_status);
-                }
-                Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) => {}
-                None => break,
-                _ => {}
-            }
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    if let Some(cancelled) = stopped {
+        return Err(Interrupted {
+            cancelled,
+            stdout,
+            stderr,
         }
-
-        let exit_code = exit_code.map(|c| c as i32);
-        let success = exit_code == Some(0);
-
-        Ok::<RemoteOutput, anyhow::Error>(RemoteOutput {
-            stdout: String::from_utf8_lossy(&stdout).to_string(),
-            stderr: String::from_utf8_lossy(&stderr).to_string(),
-            exit_code,
-            success,
-        })
+        .into());
+    }
+    let exit_code = out.exit_code.map(|c| c as i32);
+    Ok(RemoteOutput {
+        success: exit_code == Some(0),
+        stdout,
+        stderr,
+        exit_code,
     })
-    .await
-    .context("Command execution timeout")?
 }
 
 #[cfg(test)]

@@ -55,9 +55,10 @@ Server public key verification is implemented in `SshHandler::check_server_key` 
 
 Remote execution runs via `exec_on_handle` (`src/host/session_pool.rs`):
 1. Opens an SSH channel via `handle.channel_open_session()`.
-2. Requests command execution via `channel.exec(true, cmd)`.
+2. Requests command execution via `channel.exec(true, cmd)` and closes stdin (`channel.eof()`).
 3. Loops over `channel.wait()`, collecting `ChannelMsg::Data` into `stdout`, `ChannelMsg::ExtendedData { ext: 1 }` into `stderr`, and `ChannelMsg::ExitStatus` into `exit_code`.
-4. Returns `RemoteOutput { stdout, stderr, exit_code, success }` where `success` is `exit_code == Some(0)`.
+4. At the timeout, or when a `CancelFlag` (`host/cancel.rs`) is set, it sends the `TERM` signal, waits up to 2 s for the command to end, closes the channel and fails with `Interrupted`, which carries the partial output. Closing the channel alone would leave the command running. `run` and `exec` pass the operation's flag through `exec_cancellable`.
+5. Returns `RemoteOutput { stdout, stderr, exit_code, success }` where `success` is `exit_code == Some(0)`.
 
 ### Lazy SFTP Channel Caching
 
@@ -137,19 +138,19 @@ File operations in `src/host/sftp.rs` are built on `russh_sftp::client::SftpSess
 ### Streaming I/O and No Fixed Size Cap
 
 - **Streaming Implementation**: `upload` and `download` stream between a local `tokio::fs::File` and the remote `sftp.create()` / `sftp.open()` handle through `copy_idle`, in 256 KiB chunks. There is **no fixed file size limit** and no whole-file buffering.
-- **Temp file + rename**: data is written to a sibling temp file `.<name>.sshi-tmp.<pid>-<n>` (`temp_sibling`; `<n>` is a per-process upload counter, so concurrent uploads of one path — e.g. to several hosts sharing an NFS home — never share a temp file) and renamed over the destination only after every byte arrived and the file closed cleanly. An interrupted, failed or timed-out transfer leaves the existing destination untouched and removes the temp file (locally also on cancellation, via `TempGuard`).
-- **Atomic replace**: when the server advertises `posix-rename@openssh.com` (OpenSSH does), the rename goes over a second, raw SFTP channel per host (`RenameChannel`; russh-sftp's `SftpSession` cannot send extended requests) and replaces an existing destination atomically — readers never see it missing. Without the extension, an existing destination is removed and the temp file renamed (a brief gap).
+- **Temp file + rename**: data is written to a sibling temp file `.<name>.sshi-tmp.<pid>-<n>` (`temp_sibling`; `<n>` is a per-process upload counter, so concurrent uploads of one path — e.g. to several hosts sharing an NFS home — never share a temp file) and renamed over the destination only after every byte arrived and the file closed cleanly. An interrupted, failed or timed-out transfer leaves the existing destination untouched and removes the temp file (except as under Atomic replace) (locally also on cancellation, via `TempGuard`).
+- **Atomic replace**: when the server advertises `posix-rename@openssh.com` (OpenSSH does), the rename goes over a second, raw SFTP channel per host (`RenameChannel`; russh-sftp's `SftpSession` cannot send extended requests) and replaces an existing destination atomically — readers never see it missing. Without the extension, a rename the server refuses is retried after removing the destination (a brief gap); a rename that only timed out removes nothing. If the destination was removed and the retry fails, the temp file is kept and named in the error.
 - **Abandoned temp files**: a process killed with SIGKILL can leave `.<name>.sshi-tmp.<pid>-<n>` (or the pre-B77 `.<name>.sshi-tmp.<pid>`) behind. The first upload into a directory in a run lists it and removes such files whose pid is not the current process and whose mtime is at least an hour old (`sweep_stale_temps`, `STALE_TEMP_SECS`), so a concurrent run's live temp file is never touched.
   - Remote: SFTP v3 rename refuses an existing target on OpenSSH, so `upload` retries after removing the destination — a brief window where the file is absent, never a truncated one.
   - Local (`write_local_atomic`): `rename` replaces the destination atomically.
 - **Close errors surface**: the remote handle is flushed and `shutdown()` explicitly (`russh-sftp`'s `Drop` close is fire-and-forget); a flush or close failure fails the transfer before the rename.
-- **Idle timeout**: `default_timeout` / `--timeout` bounds each step (open, each chunk read/write, flush, close, rename), not the whole transfer — a slow transfer that keeps moving never times out; one stalled for the timeout fails with `… timed out (no progress for Ns)`.
+- **Idle timeout**: `default_timeout` / `--timeout` bounds each step (open, each chunk read/write, flush, close, rename), not the whole transfer — a slow transfer that keeps moving never times out; one stalled for the timeout fails with `… timed out (no progress for Ns)`. The same value is russh-sftp's per-request limit (its default is 10 s).
 
 ### Times, Permissions and Symlinks
 
 - **Symlinked targets**: `follow_links` replaces the file a link points to (creating it for a dangling link) and leaves the link in place.
 - **Times**: `sync` gives each copy its source's modification time, so `conflict_strategy = newest` compares edit times. `cp` leaves the time of the copy.
-- **Permissions** (`Sh` targets only): `[[sync]].mode` if set, else the replaced file's, else, for a new file, the source's (`sync`) or the local file's (`cp`, on Unix). Until they are set, the temp file is `0600`. Time and permissions are set before the rename; if that fails, the target is left untouched. `exec`'s temporary script keeps the server's default and is then made executable.
+- **Permissions** (`Sh` targets only): `[[sync]].mode` if set, else the replaced file's, else, for a new file, the source's (`sync`) or the local file's (`cp`, on Unix). Until they are set, the temp file is `0600`. Time and permissions are set before the rename; if that fails, the target is left untouched. `exec`'s temporary script is uploaded as `0700`.
 - **Reading**: on `Sh` hosts the metadata command follows links (`stat -L`). Windows hosts report a link's own time.
 
 ### Path Resolution and Auto-Directory Creation

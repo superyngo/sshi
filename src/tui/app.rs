@@ -146,6 +146,9 @@ pub(crate) enum Overlay {
     Auth,
 }
 
+/// How long a cancelled `run` / `exec` may take to stop and clean up.
+const CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub struct App {
     /// B83: click / wheel targets recorded by the last frame.
     hits: HitMap,
@@ -1231,7 +1234,7 @@ impl App {
     /// resolution, a fresh `Context`, the cancel token, the progress bridge
     /// and the `RunningOp` bookkeeping. `op` runs the command core with the
     /// context and progress sink and returns its report.
-    fn launch_operation<F, Fut>(&mut self, op: F) -> bool
+    fn launch_operation<F, Fut>(&mut self, winds_down: bool, op: F) -> bool
     where
         F: FnOnce(Context, EventSender) -> Fut + Send + 'static,
         Fut: Future<Output = Result<CommandReport>> + Send + 'static,
@@ -1291,10 +1294,19 @@ impl App {
                 }
             };
             let sink = EventSender::new(event_tx.clone());
+            let stop = ctx.cancel.clone();
+            let op = op(ctx, sink);
+            tokio::pin!(op);
             let outcome = tokio::select! {
-                res = op(ctx, sink) => res,
+                res = &mut op => res,
                 _ = cancel_for_task.cancelled() => {
+                    stop.cancel();
                     let _ = event_tx.send(TuiEvent::OperationCancelled);
+                    // `run` / `exec` get a moment to stop their remote
+                    // commands (B96); everything else is dropped at once.
+                    if winds_down {
+                        let _ = tokio::time::timeout(CANCEL_GRACE, op).await;
+                    }
                     return;
                 }
             };
@@ -1319,7 +1331,7 @@ impl App {
     /// Execute a `check` operation against the current target filter.
     fn execute_check(&mut self) -> bool {
         let names = comma_names(&self.operate.check_name.value);
-        self.launch_operation(move |ctx, sink| async move {
+        self.launch_operation(false, move |ctx, sink| async move {
             crate::commands::check::check_core(&ctx, &names, Some(&sink))
                 .await
                 .map(CommandReport::from)
@@ -1334,7 +1346,7 @@ impl App {
             return true;
         }
         let sudo = self.operate.run_sudo;
-        self.launch_operation(move |ctx, sink| async move {
+        self.launch_operation(true, move |ctx, sink| async move {
             crate::commands::run::run_core(&ctx, &command, sudo, Some(&sink))
                 .await
                 .map(CommandReport::from)
@@ -1349,7 +1361,7 @@ impl App {
             return true;
         }
         let (sudo, keep) = (self.operate.exec_sudo, self.operate.exec_keep);
-        self.launch_operation(move |ctx, sink| async move {
+        self.launch_operation(true, move |ctx, sink| async move {
             crate::commands::exec::exec_core(&ctx, &script, sudo, keep, Some(&sink))
                 .await
                 .map(CommandReport::from)
@@ -1365,7 +1377,7 @@ impl App {
         }
         let remote_raw = self.operate.cp_remote.value.trim().to_string();
         let remote = (!remote_raw.is_empty()).then_some(remote_raw);
-        self.launch_operation(move |ctx, sink| async move {
+        self.launch_operation(false, move |ctx, sink| async move {
             crate::commands::cp::cp_core(&ctx, &local, remote.as_deref(), Some(&sink))
                 .await
                 .map(CommandReport::from)
@@ -1381,7 +1393,7 @@ impl App {
         let names = comma_names(&self.operate.sync_name.value);
         let source = self.operate.sync_source_input.value.trim().to_string();
         let source_override = (!source.is_empty()).then_some(source);
-        self.launch_operation(move |ctx, sink| async move {
+        self.launch_operation(false, move |ctx, sink| async move {
             crate::commands::sync::sync_core(
                 &ctx,
                 &adhoc_files,
@@ -1404,6 +1416,7 @@ impl App {
                     self.config.host.iter().map(|h| h.name.as_str()).collect();
                 // Build a temporary minimal Context for fetch_latest_snapshots.
                 let tmp_ctx = Context {
+                    cancel: Default::default(),
                     config: Arc::clone(&self.config),
                     config_path: self.config_path.clone(),
                     db: crate::state::db::DbHandle::new(conn),
@@ -1599,6 +1612,7 @@ impl App {
                         crate::state::db::open(self.config.settings.state_dir.as_deref())
                     {
                         let ctx = Context {
+                            cancel: Default::default(),
                             config: Arc::clone(&self.config),
                             config_path: self.config_path.clone(),
                             db: crate::state::db::DbHandle::new(conn),
@@ -1630,6 +1644,7 @@ impl App {
                 {
                     // List honors the target filter (the `f` popup applies to it).
                     let ctx = Context {
+                        cancel: Default::default(),
                         config: Arc::clone(&self.config),
                         config_path: self.config_path.clone(),
                         db: crate::state::db::DbHandle::new(conn),
@@ -1655,6 +1670,7 @@ impl App {
                 if let Ok(conn) = crate::state::db::open(self.config.settings.state_dir.as_deref())
                 {
                     let ctx = Context {
+                        cancel: Default::default(),
                         config: Arc::clone(&self.config),
                         config_path: self.config_path.clone(),
                         db: crate::state::db::DbHandle::new(conn),
@@ -4974,6 +4990,7 @@ mod checkout_reload_tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::state::db::migrate_for_test(&conn);
         let ctx = crate::commands::Context {
+            cancel: Default::default(),
             config: Arc::new(config),
             config_path: None,
             db: crate::state::db::DbHandle::new(conn),
@@ -5034,6 +5051,7 @@ mod navbar_focus_tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::state::db::migrate_for_test(&conn); // never the real per-user state DB
         let ctx = Context {
+            cancel: Default::default(),
             config: Arc::new(config),
             config_path: None,
             db: crate::state::db::DbHandle::new(conn),

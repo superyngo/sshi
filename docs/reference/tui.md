@@ -114,7 +114,7 @@ Open overlays form one stack (`App::overlays`), bottom → top: Config popups (e
 - **Navigation**: `↑` / `↓` / `j` / `k` move highlight; `Space` or `x` toggles item selection; `a` (where supported) jumps to the Config tab to create a missing entry; `Enter` commits the selection; `Esc` cancels without applying.
 
 ### Progress & Report Popups
-- **Running Operation**: Displays real-time per-host outcome streaming with auto-scrolling progress. `Esc` requests graceful cooperative cancellation. `↑`/`↓`/`PgUp`/`PgDn` engage manual scrolling; `End` resumes auto-scroll tracking.
+- **Running Operation**: Displays real-time per-host outcome streaming with auto-scrolling progress. `Esc` requests graceful cooperative cancellation: `run` and `exec` then have up to 10 s to stop their remote commands and remove uploaded scripts (`CANCEL_GRACE`); quitting the TUI meanwhile skips that. `↑`/`↓`/`PgUp`/`PgDn` engage manual scrolling; `End` resumes auto-scroll tracking.
 - **Completed Report**: Displays final execution statistics and host summaries. `Enter` or `Esc` dismisses; `↑`/`↓`/`PgUp`/`PgDn` scroll.
 
 ---

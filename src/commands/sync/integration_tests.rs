@@ -26,6 +26,7 @@ fn build_ctx() -> Context {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     crate::state::db::migrate_for_test(&conn);
     Context {
+        cancel: Default::default(),
         config: Arc::new(AppConfig::default()),
         config_path: None,
         db: crate::state::db::DbHandle::new(conn),
@@ -518,6 +519,7 @@ async fn sync_inner_no_paths_returns_empty_report() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     crate::state::db::migrate_for_test(&conn);
     let ctx = Context {
+        cancel: Default::default(),
         config: Arc::new(config),
         config_path: None,
         db: crate::state::db::DbHandle::new(conn),
@@ -561,6 +563,7 @@ async fn sync_inner_single_host_returns_at_least_2_branch() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     crate::state::db::migrate_for_test(&conn);
     let ctx = Context {
+        cancel: Default::default(),
         config: Arc::new(config),
         config_path: None,
         db: crate::state::db::DbHandle::new(conn),
