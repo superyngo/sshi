@@ -612,6 +612,12 @@ async fn decide_batch(
                         "skip",
                         &format!("does not have '{}'", skipped_path),
                     );
+                } else {
+                    tracing::debug!(
+                        host = %source,
+                        path = %skipped_path,
+                        "source does not have path, skipping"
+                    );
                 }
                 summary.add_skip_with_reason(
                     &skipped_path,
@@ -1090,101 +1096,18 @@ async fn sync_path_across(
         return Ok(());
     }
 
-    let batch_result =
-        batch_collect_all_metadata(hosts, paths, ctx.timeout, ctx.concurrency(), &sessions).await?;
-    record_collect_failures(&batch_result.failed, summary, !quiet);
-
-    let mut all_decisions: Vec<SyncDecision> = Vec::new();
-    for path in paths {
-        let Some(collect_result) = batch_result.per_file.get(path) else {
-            continue;
-        };
-
-        if record_unreadable(summary, path, &collect_result.found, !quiet) {
-            continue;
-        }
-
-        if collect_result.found.is_empty() {
-            if !collect_result.missing.is_empty() {
-                record_not_found(summary, path, &collect_result.missing);
-                if !quiet {
-                    crate::outln!("  {}: file not found on any reachable host", path);
-                } else {
-                    tracing::debug!(path, "file not found on any reachable host");
-                }
-            } else if !quiet {
-                crate::outln!("  {}: no data collected", path);
-            } else {
-                tracing::debug!(path, "no data collected");
-            }
-            continue;
-        }
-
-        let decisions = if let Some(src) = source_override {
-            let (decs, skip_info) = make_decisions_fixed_source(
-                &collect_result.found,
-                path,
-                push_missing,
-                &collect_result.missing,
-                src,
-            )?;
-            if let Some((source, skipped_path)) = skip_info {
-                if !quiet {
-                    printer::print_host_line(
-                        &source,
-                        "skip",
-                        &format!("does not have '{}'", skipped_path),
-                    );
-                } else {
-                    tracing::debug!(
-                        host = %source,
-                        path = %skipped_path,
-                        "source does not have path, skipping"
-                    );
-                }
-                summary.add_skip_with_reason(
-                    &skipped_path,
-                    &source,
-                    &format!("source '{}' does not have '{}'", source, skipped_path),
-                );
-                continue;
-            }
-            decs
-        } else {
-            if let Some((conflict_hosts, reason)) = skip_conflict_hosts(
-                &collect_result.found,
-                &ctx.config.settings.conflict_strategy,
-            ) {
-                record_conflict_skip(summary, path, &conflict_hosts, reason, !quiet);
-                continue;
-            }
-            make_decisions(
-                &collect_result.found,
-                &ctx.config.settings.conflict_strategy,
-                path,
-                push_missing,
-                &collect_result.missing,
-            )
-        };
-
-        if decisions.is_empty() {
-            let hosts_list: Vec<&str> = collect_result
-                .found
-                .iter()
-                .map(|f| f.host.as_str())
-                .collect();
-            if !quiet {
-                crate::outln!("  {} (all in sync)", path);
-                printer::print_host_line("passed", "ok", &hosts_list.join(", "));
-            } else {
-                tracing::debug!(path, hosts = %hosts_list.join(", "), "all in sync");
-            }
-            summary.file_in_sync(&hosts_list);
-            continue;
-        }
-
-        all_decisions.extend(decisions);
-    }
+    let all_decisions = decide_batch(
+        ctx,
+        hosts,
+        paths,
+        &PathSourceMap::new(),
+        &sessions,
+        source_override,
+        push_missing,
+        !quiet,
+        summary,
+    )
+    .await?;
 
     // B111: decide every path first, so their transfers can overlap.
     let modes: HashMap<String, u32> = match mode {

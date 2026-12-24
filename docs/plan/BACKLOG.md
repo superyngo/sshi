@@ -24,7 +24,7 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 | 3 | B90, B107, B109 | Config saving and TUI behaviour (done 2026-12-24) | |
 | 4 | B92, B95, B97, B105, B118 | Connections and `ssh_config` (done 2026-12-24) | |
 | 5 | B96, B98 | Remote execution and transfer timeouts (done 2026-12-24) | |
-| 6 | B116 (B113, B111 done 2026-12-24) | Tests first, then performance and structure | |
+| 6 | B111, B113, B116 | Tests first, then performance and structure (done 2026-12-24) | |
 | 7 | B94, B110, B112 | Windows and output parsing | A real Windows host |
 | 8 | B84, B117 | Keyboard-interactive auth and small items | |
 
@@ -36,7 +36,6 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 | B94 | 2026-12-23 | 2026-12-23 | P1 | Windows sync: names with `[ ]` and hidden files read as missing and get overwritten; directory expansion returns `~\` paths SFTP cannot open | `src/commands/sync/collect.rs` `build_batch_metadata_cmd`, `build_dir_expand_cmd`, `parse_dir_expand_output`; the cmd branch of `build_dir_expand_cmd` returns absolute paths, which a second folder `sync` treats as extra files for every host (seen 2026-12-23 on a simulated cmd host) | M | On a real Windows host, a directory sync including `a[1].txt` and a hidden file works both ways |
 | B110 | 2026-12-23 | 2026-12-23 | P2 | Metrics: empty output counts as success, localized `free`/`dir` misread, duplicate labels share a size, `df` exit 1 adds a second table, cmd probes after `ip_address` run in its loop | `src/metrics/parser.rs` `parse_batch`, `parse_batch_paths`; `src/metrics/probes/sh.rs`; `src/metrics/probes/cmd.rs` | M | A fixture for each case gives the right value or a recorded failure |
 | B112 | 2026-12-23 | 2026-12-23 | P3 | Leftover upload temp files are synced to other hosts; names with newlines or outer spaces are misparsed | `src/commands/sync/collect.rs` `parse_dir_expand_output`, `parse_batch_metadata_output` | M | A `.x.sshi-tmp.1-1` file is never copied; a file named with a newline or outer space syncs or is reported |
-| B116 | 2026-12-23 | 2026-12-23 | P2 | Structure: `app.rs` (5.3k lines) and `config_tab.rs` (4.1k) mix concerns; `sync_path_across` and the list editors are near copies that have already drifted | `src/tui/app.rs` `App`; `src/tui/tabs/config_tab.rs` `ConfigTabState`; `src/commands/sync/mod.rs` `sync_path_across` | L | One sync decide-and-distribute path and one list editor; results, view data and operations live outside `app.rs` |
 | B117 | 2026-12-23 | 2026-12-23 | P3 | Smaller items: stale `ssh-transport.md` and Info popup text, error causes hidden by `to_string()`, `state_dir = "~/…"` not expanded, no host-name validation in the TUI, unlabelled UTC log times (the first-run migration race was fixed as B121) | `docs/reference/ssh-transport.md`; `src/tui/app.rs` info text; `src/state/db.rs` `resolved_state_dir`, `migrate`; `src/commands/log.rs` | M | Each item is fixed or split into its own row |
 
 ## Pending verification
@@ -74,6 +73,7 @@ Blocked on a person or third party. **Not counted as open.**
 
 | ID | Finding | Closed by |
 |---|---|---|
+| B116 | Structure: one sync decide path, one list editor and picker; entry form, results, View data and operations in their own files | `9bc4234`, `90b81a2`, `e11b5a1` |
 | B111 | Latest snapshots read the whole history, `sync` moved one file at a time, retention scanned the table, output was unbounded | commit "perf: stay fast as history, files and output grow (B111)" (2026-12-24) — queries timed on 200,000 rows: 377 ms to 0.2 ms; not timed against real hosts |
 | B113 | `check`, `run`, `exec`, `cp` cores were untestable and no test used a real SFTP server | commit "test: run the command cores against a mock pool and SFTP against sftp-server (B113)" (2026-12-24) |
 | B96 | Timeout or cancel left the remote process and script behind and dropped output; stdin never ended | commit "fix: clean up after timeouts and cancel (B96, B98)" (2026-12-24) — checked against local sshd, incl. TUI Esc and Ctrl-C |
