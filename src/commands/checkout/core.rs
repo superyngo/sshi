@@ -309,6 +309,46 @@ mod snapshot_sql_tests {
 
     /// B111: equal times go to the later row, and no query scans the table.
     #[test]
+    fn newest_rows_are_found_through_the_index() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::state::db::migrate_for_test(&conn);
+        for json in ["old", "new"] {
+            conn.execute(
+                "INSERT INTO check_snapshots(host, collected_at, online, raw_json) VALUES ('a', 5, 1, ?1)",
+                [json],
+            )
+            .unwrap();
+        }
+        let newest: String = conn
+            .query_row(&latest_snapshot_sql("?1"), ["a"], |r| r.get(3))
+            .unwrap();
+        assert_eq!(newest, "new");
+        let first: String = conn
+            .query_row(
+                &combined_snapshot_sql("?1", 2),
+                rusqlite::params!["a", 1],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert_eq!(first, "new");
+
+        for sql in [
+            latest_snapshot_sql("?1,?2"),
+            combined_snapshot_sql("?1,?2", 3),
+        ] {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let mut rows = stmt.raw_query();
+            while let Some(row) = rows.next().unwrap() {
+                let step: String = row.get(3).unwrap();
+                assert!(
+                    !step.starts_with("SCAN s") && !step.starts_with("SCAN check"),
+                    "{step}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn lookback_applies_per_host_not_globally() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::state::db::migrate_for_test(&conn);
