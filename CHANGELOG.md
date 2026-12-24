@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-24
 
+- docs: the SSH transport reference no longer says hashed `known_hosts` entries are not matched or that `--sudo` elevates on Windows (B117)
 - fix(tui): a `check` that matches no `[[check]]` entry says so instead of showing "0 hosts" (B122)
 - fix: `sync` no longer copies leftover upload temp files, keeps outer spaces in file names, and reports names containing a newline instead of splitting them (B112)
 - fix: metrics that could not be read are reported as failed, not collected (B110): `sh` probes run in the C locale; `df` exiting 1 no longer lists disks twice; `check` paths sharing a label keep their own sizes; `cmd` probes after `ip_address` no longer repeat; `cmd` path sizes are measured with PowerShell instead of the localized `dir`

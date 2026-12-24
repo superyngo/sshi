@@ -97,11 +97,8 @@ pub(crate) fn run_interactive(program: &str, args: &[&str]) -> bool {
 /// Run ssh-keyscan for a single host and return the output lines (key entries).
 /// Returns Ok(output) on success, Err on failure or empty output.
 ///
-/// Entries are written **unhashed** (no `-H`): russh's `check_known_hosts`
-/// matcher only reliably matches plain `host`/`[host]:port` tokens by string
-/// equality. Hashed (`|1|`) entries written by `ssh-keyscan -H` are not matched
-/// by russh, so a host scanned with `-H` would still be reported as an unknown
-/// host key (notably non-standard-port hosts looked up as `[host]:port`).
+/// Entries are written unhashed (no `-H`), so `known_hosts` stays readable.
+/// russh matches hashed (`|1|`) entries too.
 async fn keyscan_host(
     alias: &str,
     target: &ResolvedHostConfig,
