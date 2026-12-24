@@ -646,6 +646,9 @@ fn dir_listing_with_errors_is_partial() {
     let result = parse_dir_expand_output(out, &["~/d".to_string()]);
     assert_eq!(
         result["~/d"],
-        DirExpandResult::Partial(vec!["~/d/a".to_string()])
+        DirExpandResult::Partial(
+            vec!["~/d/a".to_string()],
+            vec![super::types::Unlisted::Unreadable],
+        )
     );
 }

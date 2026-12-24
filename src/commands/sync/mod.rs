@@ -28,7 +28,7 @@ use collect::{
 use decide::{make_decisions, make_decisions_fixed_source, skip_conflict_hosts};
 use distribute::Distribution;
 use report::build_sync_report;
-use types::{DirExpandResult, FileInfo, PathSourceMap, RecursiveEntry, SyncDecision};
+use types::{DirExpandResult, FileInfo, PathSourceMap, RecursiveEntry, SyncDecision, Unlisted};
 
 pub async fn run(
     ctx: &Context,
@@ -418,7 +418,7 @@ async fn expand_paths(
                             for (path, result) in expansions {
                                 match result {
                                     DirExpandResult::Directory(files)
-                                    | DirExpandResult::Partial(files) => {
+                                    | DirExpandResult::Partial(files, _) => {
                                         dirs_expanded.insert(path, files);
                                     }
                                     // Missing paths and plain files stay as given.
@@ -854,7 +854,7 @@ async fn run_recursive_entries(
                             match expansions.get(p) {
                                 Some(
                                     DirExpandResult::Directory(files)
-                                    | DirExpandResult::Partial(files),
+                                    | DirExpandResult::Partial(files, _),
                                 ) => {
                                     if files.is_empty() {
                                         if verbose {
@@ -967,13 +967,17 @@ fn record_partial_listings(
     verbose: bool,
 ) {
     for (path, result) in expansions {
-        if matches!(result, DirExpandResult::Partial(_)) {
-            record_listing_failure(
-                host,
-                &format!("not all of '{path}' could be read"),
-                summary,
-                verbose,
-            );
+        let DirExpandResult::Partial(_, reasons) = result else {
+            continue;
+        };
+        for reason in reasons {
+            let msg = match reason {
+                Unlisted::Unreadable => format!("not all of '{path}' could be read"),
+                Unlisted::Newline => {
+                    format!("'{path}' has names with a newline, which are not synced")
+                }
+            };
+            record_listing_failure(host, &msg, summary, verbose);
         }
     }
 }

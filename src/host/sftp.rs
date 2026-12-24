@@ -137,24 +137,24 @@ fn temp_sibling(dest: &str) -> String {
     format!("{dir}.{name}{TEMP_MARKER}{}-{n}", std::process::id())
 }
 
-/// A temp file left by another sshi process that died mid-upload (SIGKILL):
-/// our name pattern (`<pid>-<n>`, or the older bare `<pid>`), a pid other
-/// than ours, and not modified for `max_age` seconds (so a concurrent run's
-/// live temp file is never touched).
-fn is_stale_temp(file_name: &str, mtime: Option<u32>, now: u64, max_age: u64) -> bool {
-    let Some((base, tag)) = file_name.rsplit_once(TEMP_MARKER) else {
-        return false;
-    };
+/// The pid in an upload temp file's name (`.<name>.sshi-tmp.<pid>-<n>`, or the
+/// older bare `<pid>`); `None` for any other name.
+pub(crate) fn temp_file_pid(file_name: &str) -> Option<&str> {
+    let (base, tag) = file_name.rsplit_once(TEMP_MARKER)?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let (pid, counter_ok) = match tag.split_once('-') {
         Some((pid, n)) => (pid, digits(n)),
         None => (tag, true),
     };
-    base.len() > 1
-        && base.starts_with('.')
-        && digits(pid)
-        && counter_ok
-        && pid != std::process::id().to_string()
+    (base.len() > 1 && base.starts_with('.') && digits(pid) && counter_ok).then_some(pid)
+}
+
+/// A temp file left by another sshi process that died mid-upload (SIGKILL):
+/// our name pattern (`<pid>-<n>`, or the older bare `<pid>`), a pid other
+/// than ours, and not modified for `max_age` seconds (so a concurrent run's
+/// live temp file is never touched).
+fn is_stale_temp(file_name: &str, mtime: Option<u32>, now: u64, max_age: u64) -> bool {
+    temp_file_pid(file_name).is_some_and(|pid| pid != std::process::id().to_string())
         && mtime.is_some_and(|m| now.saturating_sub(u64::from(m)) >= max_age)
 }
 

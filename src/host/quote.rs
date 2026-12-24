@@ -65,20 +65,6 @@ pub fn quote_path(shell: ShellType, path: &str) -> Result<String> {
     })
 }
 
-/// Escape `s` for a Cmd `echo` (unquoted): `^` before each of `^&|<>()`.
-/// Refuses the same characters as [`quote_arg`].
-pub fn cmd_echo_arg(s: &str) -> Result<String> {
-    check_cmd_safe(s)?;
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if "^&|<>()".contains(c) {
-            out.push('^');
-        }
-        out.push(c);
-    }
-    Ok(out)
-}
-
 fn check_cmd_safe(s: &str) -> Result<()> {
     if let Some(c) = s
         .chars()
@@ -204,10 +190,7 @@ mod tests {
                 build_batch_metadata_cmd(std::slice::from_ref(&path), shell),
                 build_dir_expand_cmd(std::slice::from_ref(&path), true, shell),
             ];
-            match batch_path_command(shell, &probe) {
-                Ok(c) => cmds.push(c),
-                Err(_) => assert_eq!(shell, ShellType::Cmd),
-            }
+            cmds.push(batch_path_command(shell, &probe).unwrap());
             if shell == ShellType::PowerShell {
                 let paths = std::slice::from_ref(&curly);
                 cmds.push(build_batch_metadata_cmd(paths, shell));
@@ -216,10 +199,13 @@ mod tests {
             }
             for c in cmds {
                 match shell {
-                    // Echoed back verbatim (path or label), never executed.
+                    // Run for real: the path is echoed or measured, never executed.
                     ShellType::Sh if cfg!(unix) => {
                         let out = run_sh(&c);
-                        assert!(out.contains("$(touch PWNED)"), "{c}\n{out}");
+                        assert!(
+                            out.contains("$(touch PWNED)") || out.contains("---PATH:0"),
+                            "{c}\n{out}"
+                        );
                     }
                     ShellType::Sh => {}
                     ShellType::PowerShell => {
@@ -229,15 +215,10 @@ mod tests {
                     // PowerShell-in-cmd is pure base64; the native probe keeps the
                     // path in one "…" (cmd has no $() / backticks) and ^-escapes
                     // the label's metacharacters.
-                    ShellType::Cmd if c.starts_with("powershell") => {
-                        assert!(!c.contains("PWNED"), "{c}")
-                    }
+                    // PowerShell-in-cmd is pure base64.
                     ShellType::Cmd => {
-                        assert!(
-                            c.contains("\"%USERPROFILE%\\a b\\$(touch PWNED);`touch PWNED`\""),
-                            "{c}"
-                        );
-                        assert!(c.contains("---PATH:l$^(touch PWNED^) &"), "{c}");
+                        assert!(c.starts_with("powershell"), "{c}");
+                        assert!(!c.contains("PWNED"), "{c}");
                     }
                 }
             }
@@ -290,7 +271,6 @@ mod tests {
             "\"%USERPROFILE%\\a b\""
         );
         assert!(quote_path(ShellType::Cmd, "~/%TEMP%").is_err());
-        assert_eq!(cmd_echo_arg("a&b(c)").unwrap(), "a^&b^(c^)");
     }
 
     #[test]

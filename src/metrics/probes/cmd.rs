@@ -13,8 +13,9 @@ pub fn command_for(metric: &str) -> String {
         "cpu_load" => "wmic cpu get LoadPercentage /value".to_string(),
         "network" => "ipconfig".to_string(),
         "battery" => "wmic path Win32_Battery get EstimatedChargeRemaining /value".to_string(),
+        // In parentheses, or the next probe's `&` joins the loop body (B110).
         "ip_address" => {
-            "for /f \"tokens=2 delims=:\" %a in ('ipconfig ^| findstr /i \"IPv4\"') do @echo %a"
+            "(for /f \"tokens=2 delims=:\" %a in ('ipconfig ^| findstr /i \"IPv4\"') do @echo %a)"
                 .to_string()
         }
         _ => String::new(),
@@ -37,16 +38,16 @@ pub fn batch_command(metrics: &[String]) -> String {
     parts.join(" & ")
 }
 
-/// Build a single CMD command that measures all path sizes with `---PATH:` markers.
+/// Measure path sizes through PowerShell: `dir` prints its totals in the
+/// host's language (B110). Same output as the PowerShell probe.
 pub fn batch_path_command(paths: &[(String, String)]) -> anyhow::Result<String> {
-    use crate::host::quote::{cmd_echo_arg, quote_path};
-    let mut parts = Vec::new();
-    for (path, label) in paths {
-        parts.push(format!(
-            "echo ---PATH:{} & dir /s /-c /a {} 2>nul || echo MISSING",
-            cmd_echo_arg(label)?,
-            quote_path(crate::config::schema::ShellType::Cmd, path)?
-        ));
+    if paths.is_empty() {
+        return Ok(String::new());
     }
-    Ok(parts.join(" & "))
+    let windows: Vec<(String, String)> = paths
+        .iter()
+        .map(|(path, label)| (path.replace('/', "\\"), label.clone()))
+        .collect();
+    let script = super::powershell::batch_path_command(&windows)?;
+    Ok(crate::host::quote::ps_in_cmd(&script))
 }

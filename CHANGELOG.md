@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-24
 
+- fix: `sync` no longer copies leftover upload temp files, keeps outer spaces in file names, and reports names containing a newline instead of splitting them (B112)
+- fix: metrics that could not be read are reported as failed, not collected (B110): `sh` probes run in the C locale; `df` exiting 1 no longer lists disks twice; `check` paths sharing a label keep their own sizes; `cmd` probes after `ip_address` no longer repeat; `cmd` path sizes are measured with PowerShell instead of the localized `dir`
 - refactor: the results popup, View data and operation launching moved out of `app.rs` into `src/tui/app/` (B116)
 - refactor: the entry form and direct popups share one list editor and picker; entry form and editors moved out of `config_tab.rs`; the direct `enabled` picker now dims option descriptions like the form does (B116)
 - refactor: one decide path for recursive and flat sync (B116)

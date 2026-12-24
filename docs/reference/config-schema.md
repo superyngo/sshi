@@ -107,12 +107,16 @@ Each `[[check]]` entry configures a periodic metric inspection or health check t
 - `"battery"` — Battery charge level and status (where available)
 - `"ip_address"` — Network interface IP addresses
 
+A probe that prints nothing it can read is recorded as failed, so the host shows `partial`. Empty output from `swap` or `battery` on a Windows host means "none". `sh` hosts run the probes with `LC_ALL=C`.
+
 ### `[[check.path]]` sub-table
 
 | Field | Type | Description |
 |---|---|---|
 | `path` | `string` | Remote file or directory path to inspect. |
 | `label` | `string` | Display label for reports and TUI metrics view. |
+
+Path sizes on `cmd` hosts are measured with PowerShell, so it must be installed there.
 
 ### Example
 
