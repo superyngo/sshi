@@ -25,7 +25,7 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 | 4 | B92, B95, B97, B105, B118 | Connections and `ssh_config` (done 2026-12-24) | |
 | 5 | B96, B98 | Remote execution and transfer timeouts (done 2026-12-24) | |
 | 6 | B111, B113, B116 | Tests first, then performance and structure (done 2026-12-24) | |
-| 7 | B94, B110, B112, B123 | Windows and output parsing | A real Windows host (B94, B123) |
+| 7 | B94, B110, B112, B123 | Windows and output parsing (B110, B112 done 2026-12-24) | A real Windows host |
 | 8 | B84, B117, B122 | Keyboard-interactive auth and small items | |
 
 ## Open
@@ -34,8 +34,6 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 |---|---|---|---|---|---|---|---|
 | B84 | 2026-11-20 | 2026-11-20 | P3 | Keyboard-interactive auth (ADR 0001 §a) is not in the auth chain. Promoted from Watching: its trigger "russh API confirmed" has fired — the pinned `russh` 0.63.3 client has `Handle::authenticate_keyboard_interactive_start` / `authenticate_keyboard_interactive_respond` | `src/host/auth.rs` `authenticate` (agent → key files → passphrase → password only); `russh` `client::Handle::authenticate_keyboard_interactive_start` | M | Against a server with password auth off and `keyboard-interactive` on, `sshi check` authenticates through the CLI prompt and through the TUI `AuthPopup`, showing each server prompt and hiding input when the server asks for no echo |
 | B94 | 2026-12-23 | 2026-12-23 | P1 | Windows sync: names with `[ ]` and hidden files read as missing and get overwritten; directory expansion returns `~\` paths SFTP cannot open | `src/commands/sync/collect.rs` `build_batch_metadata_cmd`, `build_dir_expand_cmd`, `parse_dir_expand_output`; the cmd branch of `build_dir_expand_cmd` returns absolute paths, which a second folder `sync` treats as extra files for every host (seen 2026-12-23 on a simulated cmd host) | M | On a real Windows host, a directory sync including `a[1].txt` and a hidden file works both ways |
-| B110 | 2026-12-23 | 2026-12-23 | P2 | Metrics: empty output counts as success, localized `free`/`dir` misread, duplicate labels share a size, `df` exit 1 adds a second table, cmd probes after `ip_address` run in its loop | `src/metrics/parser.rs` `parse_batch`, `parse_batch_paths`; `src/metrics/probes/sh.rs`; `src/metrics/probes/cmd.rs` | M | A fixture for each case gives the right value or a recorded failure |
-| B112 | 2026-12-23 | 2026-12-23 | P3 | Leftover upload temp files are synced to other hosts; names with newlines or outer spaces are misparsed | `src/commands/sync/collect.rs` `parse_dir_expand_output`, `parse_batch_metadata_output` | M | A `.x.sshi-tmp.1-1` file is never copied; a file named with a newline or outer space syncs or is reported |
 | B117 | 2026-12-23 | 2026-12-23 | P3 | Smaller items: stale `ssh-transport.md` and Info popup text, error causes hidden by `to_string()`, `state_dir = "~/…"` not expanded, no host-name validation in the TUI, unlabelled UTC log times (the first-run migration race was fixed as B121) | `docs/reference/ssh-transport.md`; `src/tui/app.rs` info text; `src/state/db.rs` `resolved_state_dir`, `migrate`; `src/commands/log.rs` | M | Each item is fixed or split into its own row |
 | B122 | 2026-12-24 | 2026-12-24 | P3 | TUI `check` with a check name that matches no `[[check]]` entry shows "Results — 0 hosts" and no reason; the CLI says why | `src/commands/check.rs` `check_core` returns no hosts when `build_host_check_configs` is empty; the hint is only in `run` | S | The TUI result popup says no check entry matched |
 | B123 | 2026-12-24 | 2026-12-24 | P2 | The cmd metric probes call `wmic`, which newer Windows 11 builds no longer install by default, so those metrics cannot be collected there | `src/metrics/probes/cmd.rs` `command_for` | S | On a Windows host without `wmic`, a cmd host's `cpu_arch`, `memory`, `swap`, `disk`, `cpu_load` and `battery` are collected |
@@ -47,9 +45,10 @@ Landed, but the check needs a platform or environment not available locally.
 | Item | Closed by | Verifies when | Fallback |
 |---|---|---|---|
 | Closing the Windows console window quits the TUI cleanly and restores the terminal (B12) | `67d823b` | Run `sshi` in Windows Terminal / conhost and click the window's close button; the next shell prompt is usable. The branch type-checks for `x86_64-pc-windows-msvc` (scratch crate); the full crate cannot be cross-checked here (C build scripts) | Register `SetConsoleCtrlHandler` directly via `windows-sys` |
+| `check` path sizes on a real Windows `cmd` host are measured through PowerShell (B110), and the parenthesised `ip_address` probe runs once | commits of B110 (2026-12-24) | `sshi check` against a real Windows `cmd` host with `[[check.path]]` entries and `ip_address` enabled. Only a simulated cmd host (path sizes) has run | Adjust the probe in `src/metrics/probes/cmd.rs` |
 | 30 s SSH keepalive prevents idle drops | `e4a3ebe` | Run against a server with `ClientAliveInterval 10`, `ClientAliveCountMax 0` | Lower the interval |
 | WAL + `busy_timeout=5000` removes lock contention | `268cbc6` | CLI commands run while the TUI writes operation logs | Single-writer DB actor |
-| Windows path checks report real sizes (B40): cmd `dir /s /-c` totals parsed, PowerShell empty dir reads 0 not `MISSING` | `144de58` | `sshi check` with `[[check.path]]` entries against a real Windows host as `cmd` and as `powershell`: an existing dir shows its size, an empty dir 0, a missing path missing. Only fixtures have run so far | Capture the real output into the `parse_path_size` fixtures and fix the parser |
+| Windows path checks report real sizes (B40): cmd (since B110 through the PowerShell probe) and PowerShell empty dir reads 0 not `MISSING` | `144de58` | `sshi check` with `[[check.path]]` entries against a real Windows host as `cmd` and as `powershell`: an existing dir shows its size, an empty dir 0, a missing path missing. Only fixtures have run so far | Capture the real output into the `parse_path_size` fixtures and fix the parser |
 
 ## Awaiting external
 
@@ -75,6 +74,8 @@ Blocked on a person or third party. **Not counted as open.**
 
 | ID | Finding | Closed by |
 |---|---|---|
+| B110 | Unreadable metrics counted as success, localized tools misread, shared labels shared a size, `df` ran twice, cmd probes repeated | `48cdd99`, `566d52d` — checked over SSH against a German-locale container with `sh`, PowerShell 7.4 and a simulated cmd host (path sizes only) |
+| B112 | Upload temp files were synced; names with newlines or outer spaces misparsed | `261140c` — checked over SSH: temp file not copied, `a ` and ` b` copied, newline name reported (exit 3) |
 | B116 | Structure: one sync decide path, one list editor and picker; entry form, results, View data and operations in their own files | `9bc4234`, `90b81a2`, `e11b5a1` |
 | B111 | Latest snapshots read the whole history, `sync` moved one file at a time, retention scanned the table, output was unbounded | commit "perf: stay fast as history, files and output grow (B111)" (2026-12-24) — queries timed on 200,000 rows: 377 ms to 0.2 ms; not timed against real hosts |
 | B113 | `check`, `run`, `exec`, `cp` cores were untestable and no test used a real SFTP server | commit "test: run the command cores against a mock pool and SFTP against sftp-server (B113)" (2026-12-24) |
