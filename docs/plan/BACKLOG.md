@@ -26,7 +26,7 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 | 5 | B96, B98 | Remote execution and transfer timeouts (done 2026-12-24) | |
 | 6 | B111, B113, B116 | Tests first, then performance and structure (done 2026-12-24) | |
 | 7 | B94, B110, B112 | Windows and output parsing | A real Windows host |
-| 8 | B84, B117 | Keyboard-interactive auth and small items | |
+| 8 | B84, B117, B122 | Keyboard-interactive auth and small items | |
 
 ## Open
 
@@ -37,6 +37,7 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 | B110 | 2026-12-23 | 2026-12-23 | P2 | Metrics: empty output counts as success, localized `free`/`dir` misread, duplicate labels share a size, `df` exit 1 adds a second table, cmd probes after `ip_address` run in its loop | `src/metrics/parser.rs` `parse_batch`, `parse_batch_paths`; `src/metrics/probes/sh.rs`; `src/metrics/probes/cmd.rs` | M | A fixture for each case gives the right value or a recorded failure |
 | B112 | 2026-12-23 | 2026-12-23 | P3 | Leftover upload temp files are synced to other hosts; names with newlines or outer spaces are misparsed | `src/commands/sync/collect.rs` `parse_dir_expand_output`, `parse_batch_metadata_output` | M | A `.x.sshi-tmp.1-1` file is never copied; a file named with a newline or outer space syncs or is reported |
 | B117 | 2026-12-23 | 2026-12-23 | P3 | Smaller items: stale `ssh-transport.md` and Info popup text, error causes hidden by `to_string()`, `state_dir = "~/…"` not expanded, no host-name validation in the TUI, unlabelled UTC log times (the first-run migration race was fixed as B121) | `docs/reference/ssh-transport.md`; `src/tui/app.rs` info text; `src/state/db.rs` `resolved_state_dir`, `migrate`; `src/commands/log.rs` | M | Each item is fixed or split into its own row |
+| B122 | 2026-12-24 | 2026-12-24 | P3 | TUI `check` with a check name that matches no `[[check]]` entry shows "Results — 0 hosts" and no reason; the CLI says why | `src/commands/check.rs` `check_core` returns no hosts when `build_host_check_configs` is empty; the hint is only in `run` | S | The TUI result popup says no check entry matched |
 
 ## Pending verification
 
