@@ -2,6 +2,10 @@
 
 `sshi` includes an interactive terminal user interface built with [ratatui](https://ratatui.rs) and [crossterm](https://github.com/crossterm-rs/crossterm). The TUI is gated behind the Cargo feature `tui`, which is enabled by default in `Cargo.toml`. Standard builds (`cargo build`) include the TUI; headless CLI-only builds use `cargo build --no-default-features`. When launched without subcommands (`sshi`), the application enters TUI mode by default (`src/main.rs`, `src/tui/entry.rs`).
 
+## Source layout
+
+`src/tui/app.rs` holds `App`: the event loop, keys, mouse and overlays. Under `src/tui/app/`, `operation.rs` starts, previews and cancels operations, `results.rs` is the completed-report popup, and `view_data.rs` loads, filters and exports what the View tab shows.
+
 ## Tab structure
 
 The TUI is organized into three primary tabs defined in `src/tui/tabs/mod.rs` (`TabId`):
@@ -123,7 +127,7 @@ Open overlays form one stack (`App::overlays`), bottom → top: Config popups (e
 
 ### 1. Config Tab
 
-The Config tab (`src/tui/tabs/config_tab.rs`) provides an interactive interface for viewing, editing, adding, and deleting configuration records (`settings`, `hosts`, `checks`, `syncs`).
+The Config tab (`src/tui/tabs/config_tab.rs`; the entry form is `config_tab/entry_form.rs`, the list editor and picker `config_tab/list_editor.rs`) provides an interactive interface for viewing, editing, adding, and deleting configuration records (`settings`, `hosts`, `checks`, `syncs`).
 
 ```
 ┌─ Config: Sidebar ──────────┐┌─ Field Table: host[0] (web-prod-1) ──────────┐
@@ -158,7 +162,7 @@ Unset optional values render as dim `(none)`. The breadcrumb row below the panes
   - `groups` (`FieldKind::VecString`): Opens `DirectGroupPickerState` showing all known groups across the config with toggle checkboxes.
   - `enabled` (`FieldKind::CheckEnabled`): Opens `DirectGroupPickerState` over fixed probe options (`online`, `system_info`, `cpu_arch`, `memory`, `swap`, `disk`, `cpu_load`, `network`, `battery`, `ip_address`).
   - Vector fields / custom lists: Opens `DirectVecEditorState` for list item management (`a` or `Enter` to add, `d` to delete selected, `s` to save, `Esc` to cancel).
-  - The same editors open inside the Add/Edit entry form (`VecEditorState`, `GroupPickerState`) with the same keys: both paths run one key map (`list_editor_key`, `picker_key`), so `Esc` always discards the pending list change and `s` (or `Enter` in pickers) applies it; `Esc` while typing a new item cancels just that item.
+  - The same editors open inside the Add/Edit entry form with the same keys and rows: both hold one `VecEditorState` / `GroupPickerState` (a direct popup wraps it in `DirectEdit`), drawn by `list_lines` / `picker_lines` and driven by `list_editor_key` / `picker_key`, so `Esc` always discards the pending list change and `s` (or `Enter` in pickers) applies it; `Esc` while typing a new item cancels just that item.
 
 #### Entry Management
 - **Add Entry (`a`)**: Press `a` while an entry or section is selected to open `EntryFormState` pre-populated with required and default fields for that type. A form taller than its popup scrolls: the field list gets the popup height minus its two hint rows, and the cursor stays put while moving inside the visible window.
