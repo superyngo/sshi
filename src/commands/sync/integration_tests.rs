@@ -57,6 +57,7 @@ fn sh_batch_output(path: &str, mtime: i64, size: u64, hash: &str) -> RemoteOutpu
         stderr: String::new(),
         exit_code: Some(0),
         success: true,
+        truncated: false,
     }
 }
 
@@ -448,6 +449,7 @@ async fn run_recursive_entries_without_source_unions_expansions() {
         stderr: String::new(),
         exit_code: Some(0),
         success: true,
+        truncated: false,
     };
     let mock = Arc::new(
         MockSessionPool::new(vec!["host-a".into(), "host-b".into()])
@@ -643,6 +645,7 @@ async fn run_recursive_entries_batch_exec_count_is_order_of_hosts() {
         stderr: String::new(),
         exit_code: Some(0),
         success: true,
+        truncated: false,
     };
     let dir_out = "---PATH:~/tree\nDIR\n~/tree/f1\n~/tree/f2\n~/tree/f3\n~/tree/f4\n~/tree/f5\n";
     let batch_out_a = "\

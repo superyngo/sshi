@@ -164,14 +164,17 @@ pub(crate) fn fetch_latest_snapshots(
 }
 
 /// SQL for the newest snapshot of *each* host in `placeholders`.
+///
+/// B111: ids are picked through `idx_check_snapshots_host_time`, so only the
+/// wanted rows are read, not the whole history.
 fn latest_snapshot_sql(placeholders: &str) -> String {
     format!(
-        "SELECT host, collected_at, online, raw_json FROM ( \
-           SELECT host, collected_at, online, raw_json, \
-                  ROW_NUMBER() OVER (PARTITION BY host ORDER BY collected_at DESC, id DESC) AS rn \
-           FROM check_snapshots WHERE host IN ({placeholders}) \
-         ) WHERE rn = 1 \
-         ORDER BY host"
+        "SELECT s.host, s.collected_at, s.online, s.raw_json \
+         FROM (VALUES ({hosts})) AS h JOIN check_snapshots s ON s.id = ( \
+           SELECT id FROM check_snapshots WHERE host = h.column1 \
+           ORDER BY collected_at DESC, id DESC LIMIT 1 \
+         ) ORDER BY s.host",
+        hosts = placeholders.replace(',', "),(")
     )
 }
 
@@ -179,12 +182,12 @@ fn latest_snapshot_sql(placeholders: &str) -> String {
 /// `placeholders` (a global `LIMIT` would let one busy host starve the rest).
 fn combined_snapshot_sql(placeholders: &str, limit_param: usize) -> String {
     format!(
-        "SELECT host, collected_at, online, raw_json FROM ( \
-           SELECT host, collected_at, online, raw_json, \
-                  ROW_NUMBER() OVER (PARTITION BY host ORDER BY collected_at DESC) AS rn \
-           FROM check_snapshots WHERE host IN ({placeholders}) \
-         ) WHERE rn <= ?{limit_param} \
-         ORDER BY host, collected_at DESC"
+        "SELECT s.host, s.collected_at, s.online, s.raw_json \
+         FROM (VALUES ({hosts})) AS h JOIN check_snapshots s ON s.id IN ( \
+           SELECT id FROM check_snapshots WHERE host = h.column1 \
+           ORDER BY collected_at DESC, id DESC LIMIT ?{limit_param} \
+         ) ORDER BY s.host, s.collected_at DESC, s.id DESC",
+        hosts = placeholders.replace(',', "),(")
     )
 }
 
@@ -304,6 +307,7 @@ mod snapshot_sql_tests {
     use crate::config::schema::AppConfig;
     use std::sync::Arc;
 
+    /// B111: equal times go to the later row, and no query scans the table.
     #[test]
     fn lookback_applies_per_host_not_globally() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();

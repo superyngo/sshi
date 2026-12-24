@@ -148,6 +148,8 @@ pub struct RemoteOutput {
     pub stderr: String,
     pub exit_code: Option<i32>,
     pub success: bool,
+    /// A stream passed [`OUTPUT_LIMIT`]; it ends with [`TRUNCATED_MARKER`].
+    pub truncated: bool,
 }
 
 /// Per-host cache of an expensive-to-open resource (e.g. `SftpSession`).
@@ -1078,11 +1080,43 @@ impl std::error::Error for Interrupted {}
 /// How long a signalled command gets to report its last output and exit.
 const SIGNAL_GRACE: Duration = Duration::from_secs(2);
 
+/// How much of each of a command's streams is kept (B111).
+pub const OUTPUT_LIMIT: usize = 10 * 1024 * 1024;
+
+/// Ends a stream that was cut at [`OUTPUT_LIMIT`].
+pub const TRUNCATED_MARKER: &str = "\n[sshi: output truncated at 10 MiB]\n";
+
+/// Why output that sshi itself has to parse is refused when cut.
+pub const TRUNCATED_ERROR: &str = "output exceeded 10 MiB";
+
+/// One output stream, kept up to [`OUTPUT_LIMIT`].
+#[derive(Default)]
+struct Stream {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl Stream {
+    fn push(&mut self, data: &[u8]) {
+        let kept = data.len().min(OUTPUT_LIMIT - self.bytes.len());
+        self.bytes.extend_from_slice(&data[..kept]);
+        self.truncated |= kept < data.len();
+    }
+
+    fn text(&self) -> String {
+        let mut text = String::from_utf8_lossy(&self.bytes).into_owned();
+        if self.truncated {
+            text.push_str(TRUNCATED_MARKER);
+        }
+        text
+    }
+}
+
 /// Output collected from an exec channel.
 #[derive(Default)]
 struct Collected {
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    stdout: Stream,
+    stderr: Stream,
     exit_code: Option<u32>,
 }
 
@@ -1091,10 +1125,8 @@ impl Collected {
     async fn drain(&mut self, channel: &mut russh::Channel<client::Msg>) {
         while let Some(msg) = channel.wait().await {
             match msg {
-                russh::ChannelMsg::Data { data } => self.stdout.extend_from_slice(&data),
-                russh::ChannelMsg::ExtendedData { data, ext: 1 } => {
-                    self.stderr.extend_from_slice(&data)
-                }
+                russh::ChannelMsg::Data { data } => self.stdout.push(&data),
+                russh::ChannelMsg::ExtendedData { data, ext: 1 } => self.stderr.push(&data),
                 russh::ChannelMsg::ExitStatus { exit_status } => self.exit_code = Some(exit_status),
                 _ => {}
             }
@@ -1153,8 +1185,8 @@ async fn exec_until(
         let _ = tokio::time::timeout(SIGNAL_GRACE, channel.close()).await;
     }
 
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let stdout = out.stdout.text();
+    let stderr = out.stderr.text();
     if let Some(cancelled) = stopped {
         return Err(Interrupted {
             cancelled,
@@ -1169,11 +1201,28 @@ async fn exec_until(
         stdout,
         stderr,
         exit_code,
+        truncated: out.stdout.truncated || out.stderr.truncated,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    /// B111: a stream keeps its first bytes and says it was cut.
+    #[test]
+    fn stream_stops_at_the_limit_and_marks_it() {
+        let mut full = super::Stream::default();
+        full.push(&vec![b'a'; super::OUTPUT_LIMIT]);
+        assert!(!full.truncated);
+        assert_eq!(full.text().len(), super::OUTPUT_LIMIT);
+        full.push(b"b");
+        full.push(b"c");
+        assert!(full.truncated);
+        assert_eq!(full.bytes.len(), super::OUTPUT_LIMIT);
+        assert!(full
+            .text()
+            .ends_with(&format!("a{}", super::TRUNCATED_MARKER)));
+    }
+
     use super::*;
 
     /// B92: the host's `proxy_jump` wins over ssh_config; `none` is direct.
@@ -1223,6 +1272,7 @@ mod tests {
             stderr: String::new(),
             exit_code: Some(0),
             success: true,
+            truncated: false,
         };
         assert!(out.success);
         assert_eq!(out.stdout.trim(), "hello");
@@ -1235,6 +1285,7 @@ mod tests {
             stderr: "not found\n".to_string(),
             exit_code: Some(127),
             success: false,
+            truncated: false,
         };
         assert!(!out.success);
         assert_eq!(out.exit_code, Some(127));
@@ -1247,6 +1298,7 @@ mod tests {
             stderr: String::new(),
             exit_code: None,
             success: false,
+            truncated: false,
         };
         assert!(!out.success);
         assert!(out.exit_code.is_none());
@@ -1259,6 +1311,7 @@ mod tests {
             stderr: "err".to_string(),
             exit_code: Some(1),
             success: false,
+            truncated: false,
         };
         let cloned = out.clone();
         assert_eq!(cloned.stdout, "data");

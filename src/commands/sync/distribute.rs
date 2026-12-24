@@ -1,3 +1,4 @@
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use crate::host::sftp::UploadAttrs;
@@ -77,6 +78,94 @@ pub(crate) async fn distribute_pooled(
     }
 
     Ok((succeeded, failed))
+}
+
+/// Which hosts got a file and which failed, or why its source gave none.
+pub(crate) type Distributed = Result<(Vec<String>, Vec<(String, String)>)>;
+
+/// [`distribute_pooled`] for many decisions, up to `window` paths at a time
+/// (B111). Decisions on one path run one after another; results come back in
+/// the order of the decisions. Dropping this stops the transfers.
+pub(crate) struct Distribution {
+    pending: VecDeque<Vec<(usize, SyncDecision, Option<u32>)>>,
+    running: tokio::task::JoinSet<Vec<(usize, Distributed)>>,
+    done: HashMap<usize, Distributed>,
+    next: usize,
+    window: usize,
+    hosts: Vec<Arc<HostEntry>>,
+    timeout: u64,
+    limiter: ConcurrencyLimiter,
+    sessions: Arc<dyn SessionPool>,
+}
+
+impl Distribution {
+    pub(crate) fn new(
+        hosts: &[Arc<HostEntry>],
+        decisions: &[SyncDecision],
+        mode_of: impl Fn(&str) -> Option<u32>,
+        timeout: u64,
+        window: usize,
+        limiter: &ConcurrencyLimiter,
+        sessions: &Arc<dyn SessionPool>,
+    ) -> Self {
+        let mut groups: Vec<Vec<(usize, SyncDecision, Option<u32>)>> = Vec::new();
+        let mut group_of: HashMap<&str, usize> = HashMap::new();
+        for (i, d) in decisions.iter().enumerate() {
+            let g = *group_of.entry(&d.path).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[g].push((i, d.clone(), mode_of(&d.path)));
+        }
+        Self {
+            pending: groups.into(),
+            running: tokio::task::JoinSet::new(),
+            done: HashMap::new(),
+            next: 0,
+            window: window.max(1),
+            hosts: hosts.to_vec(),
+            timeout,
+            limiter: limiter.clone(),
+            sessions: Arc::clone(sessions),
+        }
+    }
+
+    fn start_pending(&mut self) {
+        while self.running.len() < self.window {
+            let Some(group) = self.pending.pop_front() else {
+                break;
+            };
+            let hosts = self.hosts.clone();
+            let timeout = self.timeout;
+            let limiter = self.limiter.clone();
+            let sessions = Arc::clone(&self.sessions);
+            self.running.spawn(async move {
+                let mut results = Vec::new();
+                for (i, decision, mode) in group {
+                    let result =
+                        distribute_pooled(&hosts, &decision, timeout, &limiter, &sessions, mode)
+                            .await;
+                    results.push((i, result));
+                }
+                results
+            });
+        }
+    }
+
+    /// The result for the next decision, or `None` after the last one.
+    pub(crate) async fn next(&mut self) -> Result<Option<Distributed>> {
+        loop {
+            if let Some(result) = self.done.remove(&self.next) {
+                self.next += 1;
+                return Ok(Some(result));
+            }
+            self.start_pending();
+            let Some(joined) = self.running.join_next().await else {
+                return Ok(None);
+            };
+            self.done.extend(joined.context("task panic")?);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -171,5 +260,59 @@ mod tests {
         succeeded.sort();
         assert_eq!(succeeded, vec!["h1".to_string(), "h2".to_string()]);
         assert!(failed.is_empty());
+    }
+
+    /// Runs the decisions, returning each one's failed hosts in turn.
+    async fn run_all(mock: &Arc<MockSessionPool>, paths: &[&str], window: usize) -> Vec<usize> {
+        let hosts = vec![make_host("src"), make_host("h1")];
+        let names = vec!["src".to_string(), "h1".to_string()];
+        let limiter = ConcurrencyLimiter::new(8, 8, &names);
+        let sessions = Arc::clone(mock) as Arc<dyn SessionPool>;
+        let decisions: Vec<SyncDecision> = paths
+            .iter()
+            .map(|path| SyncDecision {
+                path: path.to_string(),
+                source_host: "src".to_string(),
+                target_hosts: vec!["h1".to_string()],
+                synced_hosts: vec![],
+                reason: "test".to_string(),
+            })
+            .collect();
+        let mut distribution =
+            Distribution::new(&hosts, &decisions, |_| None, 5, window, &limiter, &sessions);
+        let mut failures = Vec::new();
+        while let Some(result) = distribution.next().await.unwrap() {
+            failures.push(result.unwrap().1.len());
+        }
+        failures
+    }
+
+    fn slow_mock() -> Arc<MockSessionPool> {
+        Arc::new(
+            MockSessionPool::new(vec!["src".into(), "h1".into()])
+                .with_upload_delay("/a", 60)
+                .with_upload_delay("/b", 20)
+                .with_upload_delay("/c", 20)
+                .with_upload_error("h1", "/b", "refused"),
+        )
+    }
+
+    /// B111: files overlap up to the window, and results keep their order
+    /// although the first file is the slowest.
+    #[tokio::test]
+    async fn files_are_copied_together_and_reported_in_order() {
+        for (window, peak) in [(1, 1), (2, 2), (8, 3)] {
+            let mock = slow_mock();
+            assert_eq!(run_all(&mock, &["/a", "/b", "/c"], window).await, [0, 1, 0]);
+            assert_eq!(mock.peak_uploading(), peak, "window {window}");
+        }
+    }
+
+    /// B111: two decisions on one path never write it at the same time.
+    #[tokio::test]
+    async fn one_path_is_never_copied_twice_at_once() {
+        let mock = slow_mock();
+        assert_eq!(run_all(&mock, &["/a", "/a"], 8).await, [0, 0]);
+        assert_eq!(mock.peak_uploading(), 1);
     }
 }

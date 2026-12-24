@@ -68,6 +68,7 @@ fn output(exit: i32, stdout: &str, stderr: &str) -> RemoteOutput {
         stderr: stderr.into(),
         exit_code: Some(exit),
         success: exit == 0,
+        truncated: false,
     }
 }
 

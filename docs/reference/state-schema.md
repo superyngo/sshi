@@ -114,6 +114,10 @@ CREATE TABLE IF NOT EXISTS check_snapshots (
 
 CREATE INDEX IF NOT EXISTS idx_check_snapshots_host_time
     ON check_snapshots (host, collected_at DESC);
+
+-- created at open whatever the schema version (`db::ensure_indexes`)
+CREATE INDEX IF NOT EXISTS idx_check_snapshots_time
+    ON check_snapshots (collected_at);
 ```
 
 | Column | Type | Nullable | Description |
@@ -125,7 +129,8 @@ CREATE INDEX IF NOT EXISTS idx_check_snapshots_host_time
 | `raw_json` | `TEXT` | No | JSON-serialized string of the full system metric probe results (CPU, memory, disk, network, etc.). Stored as `"{}"` when unreachable. |
 
 #### Indexes
-- `idx_check_snapshots_host_time`: Composite index on `(host, collected_at DESC)` optimizing historical lookups and trend reports by host.
+- `idx_check_snapshots_host_time`: Composite index on `(host, collected_at DESC)` optimizing historical lookups and trend reports by host. The latest-snapshot queries pick row ids through it, so they read only the rows they return.
+- `idx_check_snapshots_time`: index on `(collected_at)` for retention cleanup. It is not a schema version, so older builds still open the database.
 
 ---
 

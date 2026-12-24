@@ -26,7 +26,7 @@ use collect::{
     union_dir_expansions,
 };
 use decide::{make_decisions, make_decisions_fixed_source, skip_conflict_hosts};
-use distribute::distribute_pooled;
+use distribute::Distribution;
 use report::build_sync_report;
 use types::{DirExpandResult, FileInfo, PathSourceMap, RecursiveEntry, SyncDecision};
 
@@ -707,7 +707,19 @@ async fn distribute_batch(
         return Ok(());
     }
 
+    let mut distribution = Distribution::new(
+        reachable_hosts,
+        all_decisions,
+        |path| modes.get(path).copied(),
+        ctx.timeout,
+        ctx.concurrency(),
+        limiter,
+        sessions,
+    );
     for decision in all_decisions {
+        let Some(result) = distribution.next().await? else {
+            break;
+        };
         if verbose {
             let mut all_targets: Vec<&str> =
                 decision.synced_hosts.iter().map(|s| s.as_str()).collect();
@@ -732,17 +744,7 @@ async fn distribute_batch(
             }
         }
 
-        let mode = modes.get(&decision.path).copied();
-        match distribute_pooled(
-            reachable_hosts,
-            decision,
-            ctx.timeout,
-            limiter,
-            sessions,
-            mode,
-        )
-        .await
-        {
+        match result {
             Ok((succeeded, failed_uploads)) => {
                 if !succeeded.is_empty() {
                     if verbose {
@@ -1092,6 +1094,7 @@ async fn sync_path_across(
         batch_collect_all_metadata(hosts, paths, ctx.timeout, ctx.concurrency(), &sessions).await?;
     record_collect_failures(&batch_result.failed, summary, !quiet);
 
+    let mut all_decisions: Vec<SyncDecision> = Vec::new();
     for path in paths {
         let Some(collect_result) = batch_result.per_file.get(path) else {
             continue;
@@ -1180,107 +1183,33 @@ async fn sync_path_across(
             continue;
         }
 
-        for decision in &decisions {
-            let mut all_targets: Vec<&str> =
-                decision.synced_hosts.iter().map(|s| s.as_str()).collect();
-            all_targets.extend(decision.target_hosts.iter().map(|s| s.as_str()));
-            if !quiet {
-                crate::outln!(
-                    "  {} → source: {} → targets: [{}] ({})",
-                    decision.path,
-                    decision.source_host,
-                    all_targets.join(", "),
-                    decision.reason
-                );
-            } else {
-                tracing::debug!(
-                    path = %decision.path,
-                    source = %decision.source_host,
-                    targets = %all_targets.join(", "),
-                    reason = %decision.reason
-                );
-            }
-
-            if !decision.synced_hosts.is_empty() {
-                if !quiet {
-                    printer::print_host_line("passed", "ok", &decision.synced_hosts.join(", "));
-                } else {
-                    tracing::debug!(hosts = %decision.synced_hosts.join(", "), "already in sync");
-                }
-            }
-
-            for h in &decision.synced_hosts {
-                host_file_map
-                    .entry(h.clone())
-                    .or_default()
-                    .1
-                    .push(decision.path.clone());
-            }
-            if dry_run {
-                summary.plan(&decision.target_hosts, &decision.path);
-                continue;
-            }
-
-            match distribute_pooled(hosts, decision, ctx.timeout, limiter, &sessions, mode).await {
-                Ok((succeeded, failed_uploads)) => {
-                    if !succeeded.is_empty() {
-                        if !quiet {
-                            printer::print_host_line("synced", "ok", &succeeded.join(", "));
-                        } else {
-                            tracing::debug!(hosts = %succeeded.join(", "), "synced");
-                        }
-                    }
-
-                    if !failed_uploads.is_empty() {
-                        let failed_names: Vec<&str> =
-                            failed_uploads.iter().map(|(n, _)| n.as_str()).collect();
-                        if !quiet {
-                            printer::print_host_line("failed", "error", &failed_names.join(", "));
-                        } else {
-                            tracing::warn!(hosts = %failed_names.join(", "), "upload failed");
-                        }
-                    }
-
-                    for target in &succeeded {
-                        host_file_map
-                            .entry(target.clone())
-                            .or_default()
-                            .0
-                            .push(decision.path.clone());
-                    }
-                    summary.complete_file(
-                        &decision.path,
-                        &decision.synced_hosts,
-                        &succeeded,
-                        &failed_uploads,
-                    );
-                }
-                Err(e) => {
-                    if !quiet {
-                        printer::print_host_line("failed", "error", &decision.source_host);
-                    } else {
-                        tracing::warn!(
-                            host = %decision.source_host,
-                            error = %e,
-                            "download from source failed"
-                        );
-                    }
-                    let all_failed: Vec<(String, String)> =
-                        std::iter::once((decision.source_host.clone(), e.to_string()))
-                            .chain(
-                                decision
-                                    .target_hosts
-                                    .iter()
-                                    .map(|t| (t.clone(), format!("source download failed: {}", e))),
-                            )
-                            .collect();
-                    summary.complete_file(&decision.path, &decision.synced_hosts, &[], &all_failed);
-                }
-            }
-        }
+        all_decisions.extend(decisions);
     }
 
-    if dry_run && !quiet {
+    // B111: decide every path first, so their transfers can overlap.
+    let modes: HashMap<String, u32> = match mode {
+        Some(mode) => all_decisions
+            .iter()
+            .map(|d| (d.path.clone(), mode))
+            .collect(),
+        None => HashMap::new(),
+    };
+    distribute_batch(
+        ctx,
+        hosts,
+        &all_decisions,
+        &modes,
+        limiter,
+        &sessions,
+        dry_run,
+        !quiet,
+        summary,
+        host_file_map,
+    )
+    .await?;
+
+    // `distribute_batch` says this only when it had something to plan.
+    if dry_run && !quiet && all_decisions.is_empty() {
         crate::outln!("  [dry-run] No changes applied.");
     }
 

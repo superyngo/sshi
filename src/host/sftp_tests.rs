@@ -118,7 +118,9 @@ async fn upload_creates_and_replaces_with_and_without_atomic_rename() {
     };
     let local = s.file("local", "new", 0o644);
     for atomic in [true, false] {
-        let fresh = s.path(&format!("sub-{atomic}/fresh"));
+        // B111: missing parents are created, existing ones accepted.
+        let fresh = s.path(&format!("sub-{atomic}/nested/fresh"));
+        s.upload(atomic, &local, &fresh, Some(0o750)).await.unwrap();
         s.upload(atomic, &local, &fresh, Some(0o750)).await.unwrap();
         assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "new");
         assert_eq!(mode_of(&fresh), 0o750);
