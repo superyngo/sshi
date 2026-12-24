@@ -228,6 +228,7 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::state::db::migrate_for_test(&conn);
         let ctx = crate::commands::Context {
+            cancel: Default::default(),
             config: std::sync::Arc::new(crate::config::schema::AppConfig::default()),
             config_path: None,
             db: crate::state::db::DbHandle::new(conn),
@@ -253,6 +254,7 @@ mod tests {
         ).unwrap();
 
         let ctx = crate::commands::Context {
+            cancel: Default::default(),
             config: std::sync::Arc::new(crate::config::schema::AppConfig::default()),
             config_path: None,
             db: crate::state::db::DbHandle::new(conn),

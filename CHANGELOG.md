@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-24
 
+- fix: clean up after timeouts and cancel (B96, B98): a `run` / `exec` stopped by `--timeout`, Esc or Ctrl-C ends the remote command, removes the uploaded script and reports partial output; stdin is closed; a failed script keeps its output; SFTP requests follow `--timeout`; a timed-out rename no longer removes the target; an empty home directory is refused; upload errors show their cause
 - fix: connect the way `ssh` does (B92, B95, B97, B105, B118): `[[host]].proxy_jump` is used; `ssh_config` quotes, comments, `=`, `%h`, `ProxyJump none` / `user@host:port` and `Include` are read correctly; every DNS address is tried, a silent agent times out, the `IdentityFile` key is offered first and no password is asked for when the server takes none; `run --sudo` elevates every command of a compound line; `init` reaches hosts behind a jump host; hosts sharing an `ssh_host` use one connection and are counted correctly
 - fix(tui): keep your config and follow your settings (B90, B107, B109): a save is refused when the file changed on disk (`R` on the Config tab reloads it) and a file with a typo is never rewritten; saves keep entry comments, the file mode and list values containing commas; `L` shows log messages, the timeout follows `default_timeout` unless you change it, a multi-line paste no longer runs as shortcuts, the last result rows can be scrolled to, and a failing View query is reported
 

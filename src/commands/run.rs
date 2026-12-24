@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::Result;
 
 use crate::host::pool::SshPool;
+use crate::host::session_pool::Interrupted;
 use crate::host::shell;
 use crate::output::printer;
 use crate::output::report::maybe_write_report;
@@ -40,6 +41,8 @@ pub async fn run_core(
         ctx.auth_sender.clone(),
     )
     .await?;
+
+    ctx.cancel.arm();
 
     let mut host_results: Vec<RunHostResult> = Vec::new();
 
@@ -115,8 +118,11 @@ pub async fn run_core(
         let timeout = ctx.timeout;
         let sessions = pool.session_pool.clone();
         let ssh_host = host.ssh_host.clone();
+        let cancel = ctx.cancel.clone();
         fan.spawn(&host, progress, async move {
-            sessions.exec(&ssh_host, &cmd, timeout).await
+            sessions
+                .exec_cancellable(&ssh_host, &cmd, timeout, &cancel)
+                .await
         });
     }
 
@@ -182,7 +188,20 @@ pub async fn run_core(
                 });
             }
             Err(e) => {
-                let detail = format!("error ({:.1}s) — {}", elapsed.as_secs_f64(), e);
+                // B96: keep what the command printed before it was stopped.
+                let (stdout, mut stderr) = e
+                    .downcast_ref::<Interrupted>()
+                    .map(|i| (i.stdout.clone(), i.stderr.clone()))
+                    .unwrap_or_default();
+                let mut detail = format!("error ({:.1}s) — {}", elapsed.as_secs_f64(), e);
+                let preview = stdout.lines().next().filter(|l| !l.trim().is_empty());
+                if let Some(line) = preview {
+                    detail = format!("{detail} — {line}");
+                }
+                if !stderr.is_empty() && !stderr.ends_with('\n') {
+                    stderr.push('\n');
+                }
+                stderr.push_str(&e.to_string());
                 if let Some(p) = progress {
                     p.host_completed(&host.name, HostStatus::Error, &detail, ms);
                 }
@@ -195,7 +214,7 @@ pub async fn run_core(
                     HostStatus::Error,
                     elapsed.as_millis() as i64,
                     Some(&e.to_string()),
-                    None,
+                    preview.map(str::trim_end),
                 )
                 .await;
                 host_results.push(RunHostResult {
@@ -203,8 +222,8 @@ pub async fn run_core(
                     status: HostStatus::Error,
                     duration_ms: Some(ms),
                     detail,
-                    stdout: String::new(),
-                    stderr: e.to_string(),
+                    stdout,
+                    stderr,
                 });
             }
         }

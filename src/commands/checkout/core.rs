@@ -392,6 +392,7 @@ mod snapshot_sql_tests {
             .unwrap();
         }
         let ctx = Context {
+            cancel: Default::default(),
             config: Arc::new(AppConfig::default()),
             config_path: None,
             db: crate::state::db::DbHandle::new(conn),

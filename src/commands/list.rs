@@ -149,6 +149,7 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::state::db::migrate_for_test(&conn); // never the real per-user state DB
         Context {
+            cancel: Default::default(),
             config: std::sync::Arc::new(config),
             config_path: None,
             db: crate::state::db::DbHandle::new(conn),

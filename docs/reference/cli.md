@@ -250,6 +250,9 @@ Accepts `-a/--all`, `-g/--group`, `-h/--host`, `-s/--shell`, `--skip`, `--serial
 - `-o, --out [PATH]`: Write structured **OperationReport** to `.json` or `.html`.
 - `-H, --help`: Print help.
 
+#### Timeouts and cancelling
+The command gets no input (stdin is at end-of-file). On `--timeout`, Ctrl-C (or Esc in the TUI) the remote command is sent `TERM`, and the output it had produced is reported. A second Ctrl-C quits at once, without cleaning up. A command that ignores `TERM` keeps running; stopping `sudo` and Windows commands this way is untested.
+
 ---
 
 ### `exec`
@@ -266,7 +269,7 @@ Accepts `-a/--all`, `-g/--group`, `-h/--host`, `-s/--shell`, `--skip`, `--serial
 #### Arguments & Options
 - `SCRIPT` (required): Local path to the script file.
 - `-S, --sudo`: Execute the script with `sudo` (sh hosts only; PowerShell and cmd hosts are refused with a per-host error before anything is uploaded, as for `run --sudo`).
-- `--keep`: Retain the temporary script file on the remote host after execution instead of deleting it.
+- `--keep`: Retain the temporary script file on the remote host after execution instead of deleting it. The script is uploaded as `sshi_<pid>_<n>_<name>` with mode `0700` (sh hosts) and is otherwise removed even when it fails, times out or is cancelled ([as for `run`](#timeouts-and-cancelling)).
 - `--dry-run`: Preview execution and shell compatibility without uploading or running.
 - `-o, --out [PATH]`: Write structured **OperationReport** to `.json` or `.html`.
 - `-H, --help`: Print help.

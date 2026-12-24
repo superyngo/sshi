@@ -21,6 +21,7 @@ use std::sync::Arc;
 use crate::cli::TargetArgs;
 use crate::config::schema::{AppConfig, CheckEntry, HostEntry, SyncEntry};
 use crate::host::auth::SshAuthSender;
+use crate::host::cancel::CancelFlag;
 use crate::state::db::DbHandle;
 
 /// Target mode derived from CLI flags.
@@ -48,6 +49,8 @@ pub struct Context {
     /// When `Some`, SSH credential prompts route through the TUI auth bridge
     /// instead of blocking `rpassword`. Always `None` on the CLI path.
     pub auth_sender: Option<SshAuthSender>,
+    /// Set to stop a running `run` / `exec` and clean up after it.
+    pub cancel: CancelFlag,
 }
 
 impl Context {
@@ -68,6 +71,7 @@ impl Context {
             serial: target.serial,
             skip: target.skip.clone(),
             auth_sender: None,
+            cancel: CancelFlag::on_ctrl_c(),
         })
     }
 
@@ -99,6 +103,7 @@ impl Context {
             serial,
             skip,
             auth_sender,
+            cancel: CancelFlag::default(),
         })
     }
 
@@ -123,6 +128,7 @@ impl Context {
             serial: false,
             skip: Vec::new(),
             auth_sender: None,
+            cancel: CancelFlag::default(),
         })
     }
 

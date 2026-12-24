@@ -52,6 +52,7 @@ pub async fn run_or_fallback(
     let db = crate::state::db::DbHandle::new(conn);
     let timeout = config.settings.default_timeout;
     let ctx = Context {
+        cancel: Default::default(),
         config: std::sync::Arc::new(config),
         // Always a concrete path, so saves can be checked against the file (B90).
         config_path: crate::config::app::resolve_path(config_path).ok(),

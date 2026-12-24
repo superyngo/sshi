@@ -23,7 +23,7 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 | 2 | B88, B101, B103, B104 | Truthful results, exit codes, output and logs (done 2026-12-24) | |
 | 3 | B90, B107, B109 | Config saving and TUI behaviour (done 2026-12-24) | |
 | 4 | B92, B95, B97, B105, B118 | Connections and `ssh_config` (done 2026-12-24) | |
-| 5 | B96, B98 | Remote execution and transfer timeouts | |
+| 5 | B96, B98 | Remote execution and transfer timeouts (done 2026-12-24) | |
 | 6 | B113, B111, B116 (in that order) | Tests first, then performance and structure | |
 | 7 | B94, B110, B112 | Windows and output parsing | A real Windows host |
 | 8 | B84, B117 | Keyboard-interactive auth and small items | |
@@ -34,8 +34,6 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 |---|---|---|---|---|---|---|---|
 | B84 | 2026-11-20 | 2026-11-20 | P3 | Keyboard-interactive auth (ADR 0001 §a) is not in the auth chain. Promoted from Watching: its trigger "russh API confirmed" has fired — the pinned `russh` 0.63.3 client has `Handle::authenticate_keyboard_interactive_start` / `authenticate_keyboard_interactive_respond` | `src/host/auth.rs` `authenticate` (agent → key files → passphrase → password only); `russh` `client::Handle::authenticate_keyboard_interactive_start` | M | Against a server with password auth off and `keyboard-interactive` on, `sshi check` authenticates through the CLI prompt and through the TUI `AuthPopup`, showing each server prompt and hiding input when the server asks for no echo |
 | B94 | 2026-12-23 | 2026-12-23 | P1 | Windows sync: names with `[ ]` and hidden files read as missing and get overwritten; directory expansion returns `~\` paths SFTP cannot open | `src/commands/sync/collect.rs` `build_batch_metadata_cmd`, `build_dir_expand_cmd`, `parse_dir_expand_output`; the cmd branch of `build_dir_expand_cmd` returns absolute paths, which a second folder `sync` treats as extra files for every host (seen 2026-12-23 on a simulated cmd host) | M | On a real Windows host, a directory sync including `a[1].txt` and a hidden file works both ways |
-| B96 | 2026-12-23 | 2026-12-23 | P2 | `exec` / `run` timeout or cancel leaves the remote process and the uploaded script behind and drops partial output; stdin never gets EOF | `src/commands/exec.rs` `exec_core` and its per-host upload/run step; `src/host/session_pool.rs` `exec_on_handle` | M | After a timeout or Esc no `/tmp/sshi_*` file or process remains; `run cat` ends at once; partial output is reported |
-| B98 | 2026-12-23 | 2026-12-23 | P2 | SFTP: a 10 s library default overrides `--timeout`; the rename fallback deletes the target after a mere timeout; an empty home lookup is cached | `src/host/sftp.rs` `open_sftp`, `open_rename_channel`, `upload`, `remote_home_dir` | M | A reply delayed 15 s succeeds with `--timeout 60`; a timed-out rename never removes the target |
 | B110 | 2026-12-23 | 2026-12-23 | P2 | Metrics: empty output counts as success, localized `free`/`dir` misread, duplicate labels share a size, `df` exit 1 adds a second table, cmd probes after `ip_address` run in its loop | `src/metrics/parser.rs` `parse_batch`, `parse_batch_paths`; `src/metrics/probes/sh.rs`; `src/metrics/probes/cmd.rs` | M | A fixture for each case gives the right value or a recorded failure |
 | B111 | 2026-12-23 | 2026-12-23 | P2 | Performance: latest-snapshot query reads all history (B41 only partly fixed), `sync` transfers one file at a time, retention scans the whole table, command output is unbounded | `src/commands/checkout/core.rs` `latest_snapshot_sql`; `src/commands/sync/mod.rs` `distribute_batch`; `src/state/retention.rs` `cleanup`; `src/host/session_pool.rs` `exec_on_handle` | M | On 200,000 snapshots the View loads without a visible pause; sync uses `max_per_host_concurrency`; output is capped with a marker |
 | B112 | 2026-12-23 | 2026-12-23 | P3 | Leftover upload temp files are synced to other hosts; names with newlines or outer spaces are misparsed | `src/commands/sync/collect.rs` `parse_dir_expand_output`, `parse_batch_metadata_output` | M | A `.x.sshi-tmp.1-1` file is never copied; a file named with a newline or outer space syncs or is reported |
@@ -78,6 +76,8 @@ Blocked on a person or third party. **Not counted as open.**
 
 | ID | Finding | Closed by |
 |---|---|---|
+| B96 | Timeout or cancel left the remote process and script behind and dropped output; stdin never ended | commit "fix: clean up after timeouts and cancel (B96, B98)" (2026-12-24) — checked against local sshd, incl. TUI Esc and Ctrl-C |
+| B98 | SFTP ignored `--timeout`, removed the target after a mere timeout, accepted an empty home | commit "fix: clean up after timeouts and cancel (B96, B98)" (2026-12-24) — checked against local sshd with a delaying sftp-server |
 | B92 | `[[host]].proxy_jump` had no effect | commit "fix: connect the way ssh does (B92, B95, B97, B105, B118)" (2026-12-24) — used and wins over ssh_config; checked over SSH |
 | B95 | `ssh_config` parsed unlike OpenSSH | commit "fix: connect the way ssh does (B92, B95, B97, B105, B118)" (2026-12-24) — table test with `ssh -G` values |
 | B97 | Unbounded agent calls, one DNS address, key order, needless password prompt | commit "fix: connect the way ssh does (B92, B95, B97, B105, B118)" (2026-12-24) — checked against local sshd |
