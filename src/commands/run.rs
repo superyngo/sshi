@@ -207,11 +207,7 @@ pub(crate) async fn run_on(
                     .downcast_ref::<Interrupted>()
                     .map(|i| (i.stdout.clone(), i.stderr.clone()))
                     .unwrap_or_default();
-                let mut detail = format!(
-                    "error ({:.1}s) — {}",
-                    elapsed.as_secs_f64(),
-                    format!("{e:#}")
-                );
+                let mut detail = format!("error ({:.1}s) — {e:#}", elapsed.as_secs_f64());
                 let preview = stdout.lines().next().filter(|l| !l.trim().is_empty());
                 if let Some(line) = preview {
                     detail = format!("{detail} — {line}");

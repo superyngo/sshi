@@ -209,9 +209,8 @@ impl ConfigTabState {
         }
     }
 
-    /// Validate the name of the open Check/Sync entry form. Returns an error
-    /// message if the name is empty or collides with another entry of the same
-    /// kind. Hosts already require a name elsewhere and are not checked here.
+    /// Validate the name of the open entry form. Returns an error message if
+    /// the name is empty or collides with another entry of the same kind.
     pub(super) fn validate_entry_name(&self, config: &AppConfig) -> Option<String> {
         let form = self.entry_form.as_ref()?;
         let (kind_label, existing): (&str, Vec<&str>) = match form.kind {
@@ -235,7 +234,16 @@ impl ConfigTabState {
                     .filter_map(|(_, s)| s.name.as_deref())
                     .collect(),
             ),
-            EntryFormKind::Host => return None,
+            EntryFormKind::Host => (
+                "[[host]]",
+                config
+                    .host
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| Some(*i) != form.edit_index)
+                    .map(|(_, h)| h.name.as_str())
+                    .collect(),
+            ),
         };
         let name = form
             .fields
