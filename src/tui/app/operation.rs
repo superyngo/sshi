@@ -72,7 +72,7 @@ impl App {
                     return true;
                 }
                 Err(e) => {
-                    self.error = Some(format!("Filter error: {e}"));
+                    self.error = Some(format!("Filter error: {e:#}"));
                     return true;
                 }
             };
@@ -210,7 +210,7 @@ impl App {
         if let Some(out) = self.out_path() {
             let default = self.config.settings.default_output_format.as_deref();
             if let Err(e) = crate::output::report::check_report_path(&out, default) {
-                self.error = Some(e.to_string());
+                self.error = Some(format!("{e:#}"));
                 return true;
             }
         }
@@ -223,7 +223,7 @@ impl App {
                     return true;
                 }
                 Err(e) => {
-                    self.error = Some(format!("Filter error: {e}"));
+                    self.error = Some(format!("Filter error: {e:#}"));
                     return true;
                 }
             };
@@ -253,7 +253,7 @@ impl App {
             ) {
                 Ok(c) => c,
                 Err(e) => {
-                    let _ = event_tx.send(TuiEvent::OperationError(e.to_string()));
+                    let _ = event_tx.send(TuiEvent::OperationError(format!("{e:#}")));
                     return;
                 }
             };
@@ -276,7 +276,7 @@ impl App {
             };
             let _ = event_tx.send(match outcome {
                 Ok(report) => TuiEvent::OperationFinished(report),
-                Err(e) => TuiEvent::OperationError(e.to_string()),
+                Err(e) => TuiEvent::OperationError(format!("{e:#}")),
             });
         });
 

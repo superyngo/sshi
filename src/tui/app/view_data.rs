@@ -145,7 +145,7 @@ impl App {
                 default_fmt.as_deref(),
             ) {
                 Ok(written) => format!("Report written to {written}"),
-                Err(e) => format!("Report write failed: {e}"),
+                Err(e) => format!("Report write failed: {e:#}"),
             };
             let _ = tx.send(TuiEvent::Notice(msg));
         });
@@ -166,7 +166,7 @@ impl App {
                         self.db_stale = false;
                     }
                     Err(e) => {
-                        self.error = Some(format!("View query failed: {e}"));
+                        self.error = Some(format!("View query failed: {e:#}"));
                         tracing::warn!("Checkout snapshot fetch failed: {e}");
                         // Leave db_stale true so the next reload retries.
                     }
@@ -289,7 +289,7 @@ impl App {
                         }
                         Err(e) => {
                             self.view.log = Default::default();
-                            self.error = Some(format!("View query failed: {e}"));
+                            self.error = Some(format!("View query failed: {e:#}"));
                         }
                     }
                     self.view.dirty = false;

@@ -272,7 +272,7 @@ pub(crate) async fn batch_keyscan_and_accept(
                     p.host_completed(
                         &alias,
                         HostStatus::Error,
-                        &format!("keyscan failed: {}", e),
+                        &format!("keyscan failed: {:#}", e),
                         0,
                     );
                 }
@@ -338,7 +338,7 @@ pub(crate) async fn detect_shells(
                 detected.push(entry);
             }
             Err(e) => {
-                let detail = e.to_string();
+                let detail = format!("{e:#}");
                 if let Some(p) = progress {
                     p.host_completed(host_name, HostStatus::Error, &detail, 0);
                 }

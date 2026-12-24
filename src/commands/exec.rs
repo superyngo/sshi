@@ -200,8 +200,8 @@ pub(crate) async fn exec_on(
                 if !stderr.is_empty() && !stderr.ends_with('\n') {
                     stderr.push('\n');
                 }
-                stderr.push_str(&e.to_string());
-                (stdout, stderr, Some(e.to_string()))
+                stderr.push_str(&format!("{e:#}"));
+                (stdout, stderr, Some(format!("{e:#}")))
             }
         };
         let first_line = stdout.lines().next().filter(|l| !l.trim().is_empty());
@@ -280,7 +280,7 @@ pub async fn run(
             if !compat {
                 printer::print_host_line(&host.name, "skip", "shell mismatch");
             } else if let Some(Err(e)) = sudo.then(|| shell::sudo_wrap(host.shell, "")) {
-                printer::print_host_line(&host.name, "error", &e.to_string());
+                printer::print_host_line(&host.name, "error", &format!("{e:#}"));
             } else {
                 printer::print_host_line(&host.name, "ok", "would execute");
             }

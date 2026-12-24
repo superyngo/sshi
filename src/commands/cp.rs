@@ -161,7 +161,7 @@ pub(crate) async fn cp_on(
                     .await
                 {
                     Ok(()) => copied += 1,
-                    Err(e) => errors.push(format!("{}: {}", t.remote, e)),
+                    Err(e) => errors.push(format!("{}: {:#}", t.remote, e)),
                 }
             }
             (copied, errors)

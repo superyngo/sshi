@@ -1283,7 +1283,7 @@ impl App {
                     let path = popup.input.value.clone();
                     self.popup.export = None;
                     if let Err(e) = self.execute_view_export(&path) {
-                        self.error = Some(format!("Export failed: {}", e));
+                        self.error = Some(format!("Export failed: {:#}", e));
                     }
                 }
                 KeyCode::Esc => {
@@ -2491,7 +2491,7 @@ impl App {
                 }
             }
             Err(e) => {
-                self.error = Some(format!("Config save failed: {e}"));
+                self.error = Some(format!("Config save failed: {e:#}"));
             }
         }
     }
@@ -2767,7 +2767,7 @@ impl App {
             None => match crate::config::app::resolve_path(None) {
                 Ok(p) => p,
                 Err(e) => {
-                    self.error = Some(format!("Cannot resolve config path: {e}"));
+                    self.error = Some(format!("Cannot resolve config path: {e:#}"));
                     return Ok(());
                 }
             },

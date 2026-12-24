@@ -91,7 +91,7 @@ pub async fn collect_pooled(
                     }
                 }
                 Err(e) => {
-                    let msg = format!("batch metrics: {}", e);
+                    let msg = format!("batch metrics: {:#}", e);
                     tracing::warn!(host = %host.name, error = %e, "Batch metric collection error");
                     failed += enabled.len();
                     errors.push(msg);
@@ -106,7 +106,7 @@ pub async fn collect_pooled(
             Ok(c) => c,
             Err(e) => {
                 failed += check_paths.len();
-                errors.push(format!("path checks: {e}"));
+                errors.push(format!("path checks: {e:#}"));
                 String::new()
             }
         };
@@ -146,7 +146,7 @@ pub async fn collect_pooled(
                     result.insert("paths".to_string(), Value::Array(paths_arr));
                 }
                 Err(e) => {
-                    let msg = format!("batch paths: {}", e);
+                    let msg = format!("batch paths: {:#}", e);
                     failed += check_paths.len();
                     errors.push(msg);
                 }
