@@ -85,41 +85,55 @@ pub fn parse_batch(shell: ShellType, metrics: &[String], stdout: &str) -> HashMa
     let mut results = HashMap::new();
     let blocks = split_by_marker(stdout, "---METRIC:");
     for (name, content) in &blocks {
-        if metrics.contains(&name.to_string()) {
-            results.insert(name.to_string(), parse(shell, name, content));
+        if !metrics.contains(name) {
+            continue;
+        }
+        let value = parse(shell, name, content);
+        // Windows prints nothing for no page file and for no battery.
+        let may_be_empty = shell != ShellType::Sh && matches!(name.as_str(), "swap" | "battery");
+        let empty = match &value {
+            Value::String(s) => s.is_empty(),
+            Value::Object(o) => o.is_empty(),
+            Value::Array(a) => a.is_empty(),
+            _ => false,
+        };
+        // B110: nothing usable was printed, so nothing was collected.
+        if may_be_empty || !empty {
+            results.insert(name.to_string(), value);
         }
     }
     results
 }
 
-/// Parse batched path size output (split by `---PATH:label` markers).
-/// Returns a map of label → Option<size_bytes> (None if MISSING).
-pub fn parse_batch_paths(
-    shell: ShellType,
-    paths: &[(String, String)],
-    stdout: &str,
-) -> HashMap<String, Option<u64>> {
-    let mut results = HashMap::new();
-    let blocks = split_by_marker(stdout, "---PATH:");
-    let label_map: HashMap<&str, &str> = paths
-        .iter()
-        .map(|(p, l)| (l.as_str(), p.as_str()))
-        .collect();
-    for (label, content) in &blocks {
-        if label_map.contains_key(label.as_str()) {
-            let trimmed = content.trim();
-            let is_missing = trimmed == "MISSING"
-                || trimmed.is_empty()
-                || trimmed.contains("File Not Found")
-                || trimmed.contains("The system cannot find the");
-            if is_missing {
-                results.insert(label.to_string(), None);
-            } else {
-                results.insert(label.to_string(), Some(parse_path_size(shell, content)));
-            }
-        }
+/// Parse batched path size output (split by `---PATH:<index>` markers).
+/// One entry per requested path, in order: `None` if the host did not report
+/// it, `Some(None)` if it is missing.
+pub fn parse_batch_paths(shell: ShellType, count: usize, stdout: &str) -> Vec<Option<Option<u64>>> {
+    let mut results = vec![None; count];
+    for (index, content) in split_by_marker(stdout, "---PATH:") {
+        let Some(slot) = index.parse().ok().and_then(|i: usize| results.get_mut(i)) else {
+            continue;
+        };
+        let trimmed = content.trim();
+        let is_missing = trimmed == "MISSING"
+            || trimmed.is_empty()
+            || trimmed.contains("File Not Found")
+            || trimmed.contains("The system cannot find the");
+        *slot = Some((!is_missing).then(|| parse_path_size(shell, &content)));
     }
     results
+}
+
+/// The first line a metric's probe printed: why it could not be read.
+pub fn first_line_of(stdout: &str, metric: &str) -> Option<String> {
+    split_by_marker(stdout, "---METRIC:")
+        .into_iter()
+        .find(|(name, _)| name == metric)?
+        .1
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
 }
 
 /// Split output by `PREFIX<name>` markers into (name, content) pairs.
@@ -503,18 +517,41 @@ mod tests {
 
     #[test]
     fn test_parse_batch_paths_ok() {
-        let output = "---PATH:home\n12345\t/home\n---PATH:logs\nMISSING\n";
-        let paths = vec![("~/".into(), "home".into()), ("/var".into(), "logs".into())];
-        let result = parse_batch_paths(ShellType::Sh, &paths, output);
-        assert_eq!(result.len(), 2);
-        assert_eq!(*result.get("home").unwrap(), Some(12345u64));
-        assert_eq!(*result.get("logs").unwrap(), None);
+        let output = "---PATH:0\n12345\t/home\n---PATH:1\nMISSING\n";
+        let result = parse_batch_paths(ShellType::Sh, 3, output);
+        assert_eq!(result, [Some(Some(12345)), Some(None), None]);
     }
 
     #[test]
     fn test_parse_batch_paths_empty() {
-        let result = parse_batch_paths(ShellType::Sh, &[], "");
-        assert!(result.is_empty());
+        assert!(parse_batch_paths(ShellType::Sh, 0, "").is_empty());
+    }
+
+    /// B110: two paths with one label keep their own sizes, on a real shell.
+    #[cfg(unix)]
+    #[test]
+    fn paths_with_one_label_keep_their_sizes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("big"), vec![0u8; 100_000]).unwrap();
+        let paths = vec![
+            (
+                dir.path().join("big").display().to_string(),
+                "x".to_string(),
+            ),
+            (
+                dir.path().join("none").display().to_string(),
+                "x".to_string(),
+            ),
+        ];
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(crate::metrics::probes::sh::batch_path_command(&paths).unwrap())
+            .output()
+            .unwrap();
+        let out = String::from_utf8(out.stdout).unwrap();
+        let got = parse_batch_paths(ShellType::Sh, paths.len(), &out);
+        assert!(got[0].flatten().is_some_and(|n| n >= 100_000), "{got:?}");
+        assert_eq!(got[1], Some(None));
     }
 
     #[test]
@@ -677,21 +714,21 @@ mod tests {
         let cmd_commas = include_str!("../../tests/fixtures/probes/cmd_dir_commas.txt");
         assert_eq!(parse_path_size(ShellType::Cmd, cmd_commas), 3072);
 
-        let paths = vec![
+        let paths: Vec<(String, String)> = vec![
             ("C:\\test".into(), "test".into()),
             ("C:\\empty".into(), "empty".into()),
             ("C:\\missing".into(), "missing".into()),
         ];
         let stdout = format!(
-            "---PATH:test\n{}\n---PATH:empty\n{}\n---PATH:missing\n{}\n",
+            "---PATH:0\n{}\n---PATH:1\n{}\n---PATH:2\n{}\n",
             cmd_files,
             cmd_empty,
             include_str!("../../tests/fixtures/probes/cmd_dir_missing.txt")
         );
-        let results = parse_batch_paths(ShellType::Cmd, &paths, &stdout);
-        assert_eq!(results.get("test"), Some(&Some(3072)));
-        assert_eq!(results.get("empty"), Some(&Some(0))); // Empty directory is 0, NOT None
-        assert_eq!(results.get("missing"), Some(&None));
+        let results = parse_batch_paths(ShellType::Cmd, paths.len(), &stdout);
+        assert_eq!(results[0], Some(Some(3072)));
+        assert_eq!(results[1], Some(Some(0))); // Empty directory is 0, NOT None
+        assert_eq!(results[2], Some(None));
     }
 
     #[test]
@@ -705,20 +742,88 @@ mod tests {
         let ps_raw = include_str!("../../tests/fixtures/probes/powershell_path_raw_num.txt");
         assert_eq!(parse_path_size(ShellType::PowerShell, ps_raw), 3072);
 
-        let paths = vec![
+        let paths: Vec<(String, String)> = vec![
             ("C:\\test".into(), "test".into()),
             ("C:\\empty".into(), "empty".into()),
             ("C:\\missing".into(), "missing".into()),
         ];
         let stdout = format!(
-            "---PATH:test\n{}\n---PATH:empty\n{}\n---PATH:missing\n{}\n",
+            "---PATH:0\n{}\n---PATH:1\n{}\n---PATH:2\n{}\n",
             ps_files,
             ps_empty,
             include_str!("../../tests/fixtures/probes/powershell_path_missing.txt")
         );
-        let results = parse_batch_paths(ShellType::PowerShell, &paths, &stdout);
-        assert_eq!(results.get("test"), Some(&Some(3072)));
-        assert_eq!(results.get("empty"), Some(&Some(0))); // Empty directory is 0, NOT None
-        assert_eq!(results.get("missing"), Some(&None));
+        let results = parse_batch_paths(ShellType::PowerShell, paths.len(), &stdout);
+        assert_eq!(results[0], Some(Some(3072)));
+        assert_eq!(results[1], Some(Some(0))); // Empty directory is 0, NOT None
+        assert_eq!(results[2], Some(None));
+    }
+
+    /// B110: a probe that printed nothing usable did not collect its metric.
+    #[test]
+    fn unreadable_blocks_are_not_metrics() {
+        let metrics: Vec<String> = ["cpu_arch", "memory", "swap", "disk", "cpu_load", "battery"]
+            .map(String::from)
+            .to_vec();
+        let out = "---METRIC:cpu_arch\n---METRIC:memory\nsh: free: not found\n---METRIC:swap\n\
+                   ---METRIC:disk\ndf: not found\n---METRIC:cpu_load\n---METRIC:battery\n";
+        let got = parse_batch(ShellType::Sh, &metrics, out);
+        assert_eq!(got.keys().collect::<Vec<_>>(), ["battery"], "{got:?}");
+
+        // Empty means "none" for Windows swap and battery.
+        let empty = "---METRIC:swap\n---METRIC:battery\n---METRIC:cpu_arch\n";
+        for shell in [ShellType::PowerShell, ShellType::Cmd] {
+            let got = parse_batch(shell, &metrics, empty);
+            assert!(got.contains_key("swap") && got.contains_key("battery"));
+            assert!(!got.contains_key("cpu_arch"));
+        }
+    }
+
+    /// B110: run the real `sh` probe with fake tools first on `PATH`.
+    #[cfg(unix)]
+    fn run_probe_with(metric: &str, tool: &str, script: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(tool);
+        std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", dir.path().display());
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(crate::metrics::probes::sh::batch_command(&[
+                metric.to_string()
+            ]))
+            .env("PATH", path)
+            .env("LC_ALL", "de_DE.UTF-8")
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sh_probes_read_tools_in_the_c_locale() {
+        let free =
+            r#"if [ "$LC_ALL" = C ]; then echo "Mem: 100 40"; else echo "Speicher: 100 40"; fi"#;
+        let got = run_probe_with("memory", "free", free);
+        assert!(got.contains("Mem: 100 40"), "{got}");
+    }
+
+    /// B110: `df` that prints its table and exits 1 is not run a second time.
+    #[cfg(unix)]
+    #[test]
+    fn df_that_exits_1_gives_one_table() {
+        let df = "echo 'Filesystem 1B-blocks Used Available Use% Mounted'\n\
+                  echo '/dev/x 100 40 60 40% /'\nexit 1";
+        let got = run_probe_with("disk", "df", df);
+        let got = parse_batch(ShellType::Sh, &["disk".into()], &got);
+        assert_eq!(got["disk"].as_array().unwrap().len(), 1, "{got:?}");
+    }
+
+    /// B110: probes after `ip_address` are not part of its `for` loop.
+    #[test]
+    fn cmd_for_loop_is_closed() {
+        let cmd = crate::metrics::probes::cmd::command_for("ip_address");
+        assert!(cmd.starts_with("(for ") && cmd.ends_with(')'), "{cmd}");
     }
 }

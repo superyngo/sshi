@@ -67,8 +67,8 @@ mod tests {
             ("/var".into(), "var".into()),
         ];
         let cmd = batch_path_command(ShellType::Sh, &paths).unwrap();
-        assert!(cmd.contains("---PATH:docs"));
-        assert!(cmd.contains("---PATH:var"));
+        assert!(cmd.contains("---PATH:0"));
+        assert!(cmd.contains("---PATH:1"));
     }
 
     #[test]

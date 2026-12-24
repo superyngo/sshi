@@ -222,15 +222,14 @@ The detected `ShellType` controls temporary directory paths (`temp_dir`: `/tmp`,
 
 ## Remote Quoting
 
-Every value interpolated into a remote command string — sync paths, `[[check]]` path probes and labels, the `exec` script path, `sudo_wrap` — goes through `src/host/quote.rs`:
+Every value interpolated into a remote command string — sync paths, `[[check]]` path probes, the `exec` script path, `sudo_wrap` — goes through `src/host/quote.rs`:
 
 | Function | sh | PowerShell | Cmd |
 |---|---|---|---|
 | `quote_arg` (literal) | `'…'`, `'` → `'\''` | `'…'`, each `'` `‘` `’` `‚` `‛` doubled (PowerShell reads all five as single quotes) | `"…"`; refuses `"` `%` `!` CR LF |
 | `quote_path` (leading `~`/`~/` → home) | `"$HOME"/'rest'` | `($HOME + '\rest')` | `"%USERPROFILE%\rest"` |
-| `cmd_echo_arg` (unquoted `echo`) | — | — | `^` before `^&\|<>()`; same refusals |
 
-- PowerShell run from a cmd.exe host (sync Cmd branches) and elevated PowerShell (`sudo_wrap`) use `-EncodedCommand` with base64 UTF-16LE (`ps_in_cmd`, `encode_ps`), so the script never passes through a second quoting layer.
+- PowerShell run from a cmd.exe host (sync Cmd branches, `check` path sizes) and elevated PowerShell (`sudo_wrap`) use `-EncodedCommand` with base64 UTF-16LE (`ps_in_cmd`, `encode_ps`), so the script never passes through a second quoting layer.
 - A value cmd.exe cannot quote safely fails that operation with `… cannot be passed safely to a cmd.exe host` instead of running.
 - Parity tests (`host::quote::tests`) loop every `ShellType` over values containing spaces, quotes (typographic ones too), `$(...)`, backticks, `;`, `&`, `%`; generated sh commands run in a real `sh` and must not execute the payload.
 

@@ -41,17 +41,25 @@ pub fn batch_command(metrics: &[String]) -> String {
     parts.join("; ")
 }
 
-/// Build a single PowerShell command that measures all path sizes with `---PATH:` markers.
+/// Build a single PowerShell command that measures all path sizes with `---PATH:<index>` markers.
+/// Numbered, not labelled: two paths may share a label (B110). One loop keeps
+/// the script short enough to run through cmd.exe.
 pub fn batch_path_command(paths: &[(String, String)]) -> anyhow::Result<String> {
-    use crate::host::quote::{quote_arg, quote_path};
-    let ps = crate::config::schema::ShellType::PowerShell;
-    let mut parts = Vec::new();
-    for (path, label) in paths {
-        let q_label = quote_arg(ps, &format!("---PATH:{label}"))?;
-        let q_path = quote_path(ps, path)?;
-        parts.push(format!(
-            "{q_label}; & {{ if (Test-Path -LiteralPath {q_path}) {{ if ((Get-Item -Force -LiteralPath {q_path}) -is [System.IO.DirectoryInfo]) {{ $s = (Get-ChildItem -Force -Recurse -File -LiteralPath {q_path} -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum; if ($null -eq $s) {{ \"---SIZE:0\" }} else {{ \"---SIZE:$s\" }} }} else {{ \"---SIZE:\" + (Get-Item -Force -LiteralPath {q_path}).Length }} }} else {{ \"MISSING\" }} }}"
-        ));
+    use crate::host::quote::quote_path;
+    if paths.is_empty() {
+        return Ok(String::new());
     }
-    Ok(parts.join("; "))
+    let quoted = paths
+        .iter()
+        .map(|(path, _)| quote_path(crate::config::schema::ShellType::PowerShell, path))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(format!(
+        "$i=0; foreach ($p in @({})) {{ \"---PATH:$i\"; $i++; \
+         if (Test-Path -LiteralPath $p) {{ $t = Get-Item -Force -LiteralPath $p; \
+         if ($t -is [System.IO.DirectoryInfo]) {{ \
+         $s = (Get-ChildItem -Force -Recurse -File -LiteralPath $p -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum; \
+         if ($null -eq $s) {{ \"---SIZE:0\" }} else {{ \"---SIZE:$s\" }} }} \
+         else {{ \"---SIZE:\" + $t.Length }} }} else {{ \"MISSING\" }} }}",
+        quoted.join(",")
+    ))
 }

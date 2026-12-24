@@ -327,12 +327,12 @@ async fn check_statuses_and_stored_rows() {
             .with_exec(
                 "h-ok",
                 "---PATH:",
-                output(0, "---PATH:a\nMISSING\n---PATH:b\nMISSING\n", ""),
+                output(0, "---PATH:0\nMISSING\n---PATH:1\nMISSING\n", ""),
             )
             .with_exec(
                 "h-bad",
                 "---PATH:",
-                output(0, &format!("---PATH:a\n4\n---PATH:b\n{b_on_bad}\n"), ""),
+                output(0, &format!("---PATH:0\n4\n---PATH:1\n{b_on_bad}\n"), ""),
             );
         let (pool, _) = pool(mock, &hosts);
         let report = super::check::check_on(&ctx, &hosts, &configs, pool, chrono::Utc::now(), None)

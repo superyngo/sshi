@@ -25,7 +25,7 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 | 4 | B92, B95, B97, B105, B118 | Connections and `ssh_config` (done 2026-12-24) | |
 | 5 | B96, B98 | Remote execution and transfer timeouts (done 2026-12-24) | |
 | 6 | B111, B113, B116 | Tests first, then performance and structure (done 2026-12-24) | |
-| 7 | B94, B110, B112 | Windows and output parsing | A real Windows host |
+| 7 | B94, B110, B112, B123 | Windows and output parsing | A real Windows host (B94, B123) |
 | 8 | B84, B117, B122 | Keyboard-interactive auth and small items | |
 
 ## Open
@@ -38,6 +38,7 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 | B112 | 2026-12-23 | 2026-12-23 | P3 | Leftover upload temp files are synced to other hosts; names with newlines or outer spaces are misparsed | `src/commands/sync/collect.rs` `parse_dir_expand_output`, `parse_batch_metadata_output` | M | A `.x.sshi-tmp.1-1` file is never copied; a file named with a newline or outer space syncs or is reported |
 | B117 | 2026-12-23 | 2026-12-23 | P3 | Smaller items: stale `ssh-transport.md` and Info popup text, error causes hidden by `to_string()`, `state_dir = "~/…"` not expanded, no host-name validation in the TUI, unlabelled UTC log times (the first-run migration race was fixed as B121) | `docs/reference/ssh-transport.md`; `src/tui/app.rs` info text; `src/state/db.rs` `resolved_state_dir`, `migrate`; `src/commands/log.rs` | M | Each item is fixed or split into its own row |
 | B122 | 2026-12-24 | 2026-12-24 | P3 | TUI `check` with a check name that matches no `[[check]]` entry shows "Results — 0 hosts" and no reason; the CLI says why | `src/commands/check.rs` `check_core` returns no hosts when `build_host_check_configs` is empty; the hint is only in `run` | S | The TUI result popup says no check entry matched |
+| B123 | 2026-12-24 | 2026-12-24 | P2 | The cmd metric probes call `wmic`, which newer Windows 11 builds no longer install by default, so those metrics cannot be collected there | `src/metrics/probes/cmd.rs` `command_for` | S | On a Windows host without `wmic`, a cmd host's `cpu_arch`, `memory`, `swap`, `disk`, `cpu_load` and `battery` are collected |
 
 ## Pending verification
 

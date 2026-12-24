@@ -57,7 +57,11 @@ pub async fn collect_pooled(
                             result.insert(metric.clone(), value.clone());
                             succeeded += 1;
                         } else {
-                            let msg = format!("{}: no output in batch", metric);
+                            let why = super::parser::first_line_of(&metrics_raw_stdout, metric);
+                            let msg = format!(
+                                "{metric}: {}",
+                                why.as_deref().unwrap_or("no readable output")
+                            );
                             failed += 1;
                             errors.push(msg);
                         }
@@ -74,7 +78,11 @@ pub async fn collect_pooled(
                             result.insert(metric.clone(), value.clone());
                             succeeded += 1;
                         } else {
-                            let msg = format!("{}: {}", metric, metrics_raw_stderr.trim());
+                            let why = super::parser::first_line_of(&metrics_raw_stdout, metric);
+                            let msg = format!(
+                                "{metric}: {}",
+                                why.as_deref().unwrap_or(metrics_raw_stderr.trim())
+                            );
                             failed += 1;
                             errors.push(msg);
                         }
@@ -107,19 +115,19 @@ pub async fn collect_pooled(
                 .and_then(complete)
             {
                 Ok(output) => {
-                    let parsed =
-                        super::parser::parse_batch_paths(host.shell, check_paths, &output.stdout);
+                    let parsed = super::parser::parse_batch_paths(
+                        host.shell,
+                        check_paths.len(),
+                        &output.stdout,
+                    );
                     let mut paths_arr = Vec::new();
-                    for (path, label) in check_paths {
-                        if let Some(size_opt) = parsed.get(label.as_str()) {
+                    for ((path, label), size) in check_paths.iter().zip(parsed) {
+                        if let Some(size_opt) = size {
                             if let Some(size) = size_opt {
                                 let mut entry = serde_json::Map::new();
                                 entry.insert("label".to_string(), Value::String(label.clone()));
                                 entry.insert("path".to_string(), Value::String(path.clone()));
-                                entry.insert(
-                                    "size_bytes".to_string(),
-                                    Value::Number((*size).into()),
-                                );
+                                entry.insert("size_bytes".to_string(), Value::Number(size.into()));
                                 paths_arr.push(Value::Object(entry));
                                 succeeded += 1;
                             } else {
