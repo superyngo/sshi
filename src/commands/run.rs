@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
+use crate::config::schema::HostEntry;
 use crate::host::pool::SshPool;
 use crate::host::session_pool::Interrupted;
 use crate::host::shell;
@@ -31,7 +32,6 @@ pub async fn run_core(
 ) -> Result<RunReport> {
     let hosts = ctx.resolve_hosts()?;
     let executed_at = chrono::Utc::now().to_rfc3339();
-    let targets: Vec<String> = hosts.iter().map(|h| h.name.clone()).collect();
 
     let (pool, _connected) = SshPool::setup(
         &hosts,
@@ -44,6 +44,20 @@ pub async fn run_core(
 
     ctx.cancel.arm();
 
+    run_on(ctx, &hosts, pool, command, sudo, executed_at, progress).await
+}
+
+/// [`run_core`] after connecting: everything that works on the pool.
+pub(crate) async fn run_on(
+    ctx: &Context,
+    hosts: &[Arc<HostEntry>],
+    pool: SshPool,
+    command: &str,
+    sudo: bool,
+    executed_at: String,
+    progress: Option<&dyn ProgressSink>,
+) -> Result<RunReport> {
+    let targets: Vec<String> = hosts.iter().map(|h| h.name.clone()).collect();
     let mut host_results: Vec<RunHostResult> = Vec::new();
 
     // Report unreachable hosts.
@@ -74,7 +88,7 @@ pub async fn run_core(
         });
     }
 
-    let reachable = pool.filter_reachable(&hosts);
+    let reachable = pool.filter_reachable(hosts);
 
     let mut fan = FanOut::new(&pool);
     for host in &reachable {

@@ -12,13 +12,13 @@ use crate::output::progress::SyncProgress;
 
 use super::auth::SshAuthSender;
 use super::concurrency::ConcurrencyLimiter;
-use super::session_pool::RusshSessionPool;
+use super::session_pool::{RusshSessionPool, SessionPool};
 
-/// Shared SSH connection pool: wraps RusshSessionPool + ConcurrencyLimiter + SyncProgress.
+/// Shared SSH connection pool: wraps a [`SessionPool`] + ConcurrencyLimiter + SyncProgress.
 /// Used by all SSH-using subcommands for consistent connection pooling, concurrency control,
 /// and progress display.
 pub struct SshPool {
-    pub(crate) session_pool: Arc<RusshSessionPool>,
+    pub(crate) session_pool: Arc<dyn SessionPool>,
     pub limiter: ConcurrencyLimiter,
     pub progress: SyncProgress,
     failed: Vec<(String, String)>,
@@ -143,15 +143,19 @@ impl SshPool {
     /// Gracefully shut down all sessions and clear progress bars.
     pub async fn shutdown(self) {
         self.progress.clear();
-        match Arc::try_unwrap(self.session_pool) {
-            Ok(pool) => pool.shutdown().await,
-            Err(arc) => {
-                tracing::warn!(
-                    "session_pool has {} strong references at shutdown; \
-                     sessions may not be cleanly closed",
-                    Arc::strong_count(&arc)
-                );
-            }
+        self.session_pool.close().await;
+    }
+
+    /// A pool over `sessions` (a mock) in place of real connections.
+    #[cfg(test)]
+    pub(crate) fn from_sessions(sessions: Arc<dyn SessionPool>, hosts: &[Arc<HostEntry>]) -> Self {
+        let names: Vec<String> = hosts.iter().map(|h| h.name.clone()).collect();
+        Self {
+            limiter: ConcurrencyLimiter::new(4, 4, &names),
+            progress: SyncProgress::new(),
+            failed: by_host_name(hosts, sessions.failed_hosts()),
+            sftp_failed: by_host_name(hosts, sessions.sftp_failed_hosts()),
+            session_pool: sessions,
         }
     }
 }

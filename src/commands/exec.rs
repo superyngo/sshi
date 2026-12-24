@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Result};
 
-use crate::config::schema::ShellType;
+use crate::config::schema::{HostEntry, ShellType};
 use crate::host::cancel::CancelFlag;
 use crate::host::pool::SshPool;
 use crate::host::session_pool::{Interrupted, RemoteOutput};
@@ -54,11 +54,8 @@ pub async fn exec_core(
         bail!("Script not found: {}", script);
     }
 
-    let compatible_shell = script_extension_to_shell(&script_path);
-
     let hosts = ctx.resolve_hosts()?;
     let executed_at = chrono::Utc::now().to_rfc3339();
-    let targets: Vec<String> = hosts.iter().map(|h| h.name.clone()).collect();
 
     let (pool, _connected) = SshPool::setup(
         &hosts,
@@ -71,6 +68,40 @@ pub async fn exec_core(
 
     ctx.cancel.arm();
 
+    let request = ExecRequest {
+        script,
+        script_path: &script_path,
+        sudo,
+        keep,
+    };
+    exec_on(ctx, &hosts, pool, request, executed_at, progress).await
+}
+
+/// What [`exec_on`] runs on each host.
+pub(crate) struct ExecRequest<'a> {
+    pub script: &'a str,
+    pub script_path: &'a Path,
+    pub sudo: bool,
+    pub keep: bool,
+}
+
+/// [`exec_core`] after connecting: everything that works on the pool.
+pub(crate) async fn exec_on(
+    ctx: &Context,
+    hosts: &[Arc<HostEntry>],
+    pool: SshPool,
+    request: ExecRequest<'_>,
+    executed_at: String,
+    progress: Option<&dyn ProgressSink>,
+) -> Result<ExecReport> {
+    let ExecRequest {
+        script,
+        script_path,
+        sudo,
+        keep,
+    } = request;
+    let compatible_shell = script_extension_to_shell(script_path);
+    let targets: Vec<String> = hosts.iter().map(|h| h.name.clone()).collect();
     let mut host_results: Vec<ExecHostResult> = Vec::new();
 
     // Report unreachable hosts.
@@ -101,7 +132,7 @@ pub async fn exec_core(
         });
     }
 
-    let reachable = pool.filter_reachable(&hosts);
+    let reachable = pool.filter_reachable(hosts);
 
     let mut fan = FanOut::new(&pool);
     for host in &reachable {
@@ -285,7 +316,7 @@ async fn exec_on_host_pooled(
     timeout: u64,
     keep: bool,
     sudo: bool,
-    sessions: std::sync::Arc<crate::host::session_pool::RusshSessionPool>,
+    sessions: std::sync::Arc<dyn crate::host::session_pool::SessionPool>,
     cancel: &CancelFlag,
 ) -> Result<RemoteOutput> {
     if sudo {
@@ -372,7 +403,7 @@ async fn exec_on_host_pooled(
 async fn get_expanded_temp_dir_pooled(
     host: &crate::config::schema::HostEntry,
     timeout: u64,
-    sessions: std::sync::Arc<crate::host::session_pool::RusshSessionPool>,
+    sessions: std::sync::Arc<dyn crate::host::session_pool::SessionPool>,
 ) -> Result<String> {
     let temp_dir = shell::temp_dir(host.shell);
 

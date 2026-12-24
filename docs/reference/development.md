@@ -32,6 +32,10 @@ cargo fmt
 cargo fmt --check
 ```
 
+The SFTP tests (`src/host/sftp_tests.rs`, macOS and Linux) run OpenSSH's `sftp-server` as a child
+process; without that binary they are skipped, except under `CI`, where they fail. Timeouts, remote
+signals and the pool's own upload steps need an SSH server and have no automated test.
+
 ## Merge gate
 
 Every change merges into `main` only after `cargo test`, `cargo test --no-default-features`,

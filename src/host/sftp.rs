@@ -73,7 +73,15 @@ pub(crate) async fn open_sftp(
         .await
         .context("Failed to request SFTP subsystem")?;
 
-    SftpSession::new_with_config(channel.into_stream(), sftp_config(timeout))
+    sftp_over(channel.into_stream(), timeout).await
+}
+
+/// The SFTP protocol half of [`open_sftp`], over any byte stream.
+pub(crate) async fn sftp_over<S>(stream: S, timeout: Duration) -> Result<SftpSession>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    SftpSession::new_with_config(stream, sftp_config(timeout))
         .await
         .context("Failed to create SFTP session")
 }
@@ -245,7 +253,18 @@ pub(crate) async fn open_rename_channel(
         .request_subsystem(true, "sftp")
         .await
         .context("Failed to request SFTP subsystem")?;
-    let raw = RawSftpSession::new_with_config(channel.into_stream(), sftp_config(timeout));
+    rename_channel_over(channel.into_stream(), timeout).await
+}
+
+/// The SFTP protocol half of [`open_rename_channel`], over any byte stream.
+pub(crate) async fn rename_channel_over<S>(
+    stream: S,
+    timeout: Duration,
+) -> Result<Option<RenameChannel>>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let raw = RawSftpSession::new_with_config(stream, sftp_config(timeout));
     let version = raw.init().await.context("SFTP init failed")?;
     let supported = version
         .extensions

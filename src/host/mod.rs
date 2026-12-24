@@ -7,6 +7,8 @@ pub mod pool;
 pub mod quote;
 pub mod session_pool;
 pub mod sftp;
+#[cfg(all(test, unix))]
+mod sftp_tests;
 pub mod shell;
 
 /// Test-only `SessionPool` impl returning canned `exec` / `upload` /

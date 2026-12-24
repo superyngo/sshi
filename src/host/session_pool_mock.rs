@@ -10,7 +10,8 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
-use crate::host::session_pool::{RemoteOutput, SessionPool};
+use crate::host::cancel::CancelFlag;
+use crate::host::session_pool::{Interrupted, RemoteOutput, SessionPool};
 use crate::host::sftp::{SourceAttrs, UploadAttrs};
 
 /// Recorded upload call: `(host_ssh_host, local_path, remote_path)`.
@@ -50,6 +51,11 @@ struct State {
     source_attrs: SourceAttrs,
     upload_attrs: Vec<UploadAttrs>,
     exec_calls: Vec<(String, String)>,
+    /// `(host, cmd_substring, stdout)` of commands stopped part way.
+    interrupted: Vec<(String, String, String)>,
+    /// `(host, remote path prefix)` under which uploads fail.
+    upload_errors_under: Vec<(String, String)>,
+    closed: bool,
 }
 
 struct ExecResponse {
@@ -77,6 +83,9 @@ impl MockSessionPool {
                 source_attrs: SourceAttrs::default(),
                 upload_attrs: Vec::new(),
                 exec_calls: Vec::new(),
+                interrupted: Vec::new(),
+                upload_errors_under: Vec::new(),
+                closed: false,
             }),
         }
     }
@@ -114,6 +123,29 @@ impl MockSessionPool {
         });
         drop(s);
         self
+    }
+
+    /// A matching `exec_cancellable` is stopped after printing `stdout`.
+    pub fn with_interrupted(self, host: &str, cmd_substring: &str, stdout: &str) -> Self {
+        self.state.lock().unwrap().interrupted.push((
+            host.to_string(),
+            cmd_substring.to_string(),
+            stdout.to_string(),
+        ));
+        self
+    }
+
+    /// Uploads by `host` to a path starting with `prefix` fail.
+    pub fn with_upload_error_under(self, host: &str, prefix: &str) -> Self {
+        let mut s = self.state.lock().unwrap();
+        s.upload_errors_under
+            .push((host.to_string(), prefix.to_string()));
+        drop(s);
+        self
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.state.lock().unwrap().closed
     }
 
     /// Register bytes that `download(host, remote_path, _)` should write to
@@ -199,6 +231,40 @@ impl SessionPool for MockSessionPool {
         )
     }
 
+    async fn exec_cancellable(
+        &self,
+        host_alias: &str,
+        cmd: &str,
+        timeout_secs: u64,
+        _cancel: &CancelFlag,
+    ) -> anyhow::Result<RemoteOutput> {
+        let stopped = {
+            let mut s = self.state.lock().unwrap();
+            let hit = s
+                .interrupted
+                .iter()
+                .find(|(h, sub, _)| h == host_alias && cmd.contains(sub.as_str()))
+                .map(|(_, _, out)| out.clone());
+            if hit.is_some() {
+                s.exec_calls.push((host_alias.to_string(), cmd.to_string()));
+            }
+            hit
+        };
+        match stopped {
+            Some(stdout) => Err(Interrupted {
+                cancelled: false,
+                stdout,
+                stderr: String::new(),
+            }
+            .into()),
+            None => self.exec(host_alias, cmd, timeout_secs).await,
+        }
+    }
+
+    async fn close(&self) {
+        self.state.lock().unwrap().closed = true;
+    }
+
     async fn upload(
         &self,
         host: &crate::config::schema::HostEntry,
@@ -221,6 +287,12 @@ impl SessionPool for MockSessionPool {
             .get(&(host.ssh_host.clone(), remote_path.to_string()))
         {
             anyhow::bail!("{}", err);
+        }
+        if s.upload_errors_under
+            .iter()
+            .any(|(h, prefix)| *h == host.ssh_host && remote_path.starts_with(prefix.as_str()))
+        {
+            anyhow::bail!("upload refused");
         }
         Ok(())
     }

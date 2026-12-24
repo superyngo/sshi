@@ -8,7 +8,7 @@ The transport stack is structured across five primary modules and testing abstra
 
 1. **`SessionPool` trait (`src/host/session_pool.rs`) & `MockSessionPool` (`src/host/session_pool_mock.rs`)**: Async trait abstracting remote command execution and SFTP transfers across production SSH sessions and headless test mocks.
 2. **`RusshSessionPool` (`src/host/session_pool.rs`)**: Thread-safe pool implementing `SessionPool`, managing authenticated `russh` client sessions (`Handle<SshHandler>`), channel multiplexing, `known_hosts` verification, and lazy SFTP session caching.
-3. **`SshPool` (`src/host/pool.rs`)**: High-level orchestrator wrapping `RusshSessionPool`, `ConcurrencyLimiter`, and `SyncProgress` for subcommand execution.
+3. **`SshPool` (`src/host/pool.rs`)**: High-level orchestrator wrapping a `SessionPool`, `ConcurrencyLimiter`, and `SyncProgress` for subcommand execution.
 4. **`ConcurrencyLimiter` (`src/host/concurrency.rs`)**: Two-tier semaphore enforcing global and per-host concurrency limits without head-of-line blocking.
 5. **`SftpSession` (`src/host/sftp.rs`)**: Streaming file upload and download operations built on `russh-sftp`.
 6. **Authentication & TUI Bridge (`src/host/auth.rs`)**: Multi-step credential resolution chain supporting unencrypted keys, encrypted keys with passphrase caching, and password fallback across CLI and TUI surfaces.
@@ -74,7 +74,7 @@ SFTP sessions are managed through `LazyCache<SftpSession>`:
 
 ```rust
 pub struct SshPool {
-    pub(crate) session_pool: Arc<RusshSessionPool>,
+    pub(crate) session_pool: Arc<dyn SessionPool>,
     pub limiter: ConcurrencyLimiter,
     pub progress: SyncProgress,
 }
@@ -90,7 +90,8 @@ pub struct SshPool {
   - `failed_hosts()`: Returns `(host name, error_message)` for connection failures, one entry per host. The name is the config `name`, not the `ssh_host` that `RusshSessionPool` uses as its key.
   - `filter_sftp_capable(&hosts)`: Returns only `HostEntry` items that passed the SFTP capability probe.
   - `sftp_failed_hosts()`: Returns `(host name, error_message)` for SFTP probe failures, in the same form.
-- **Shutdown**: Clears progress displays and unwraps `session_pool` to execute `RusshSessionPool::shutdown()`.
+- **Shutdown**: Clears progress displays and calls `SessionPool::close` to disconnect every session.
+- **Testing**: each of `run`, `exec`, `cp` and `check` is a `*_core` that connects and a `*_on` that does the rest; tests (`src/commands/core_tests.rs`) call `*_on` with `SshPool::from_sessions` over a `MockSessionPool`.
 
 ---
 

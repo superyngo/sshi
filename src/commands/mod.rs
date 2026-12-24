@@ -462,6 +462,8 @@ fn filter_skipped(hosts: Vec<Arc<HostEntry>>, skip: &[String]) -> Vec<Arc<HostEn
 }
 
 #[cfg(test)]
+mod core_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::schema::{HostEntry, ShellType};
