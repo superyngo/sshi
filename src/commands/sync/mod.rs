@@ -28,7 +28,7 @@ use collect::{
 use decide::{make_decisions, make_decisions_fixed_source, skip_conflict_hosts};
 use distribute::distribute_pooled;
 use report::build_sync_report;
-use types::{DirExpandResult, PathSourceMap, RecursiveEntry, SyncDecision};
+use types::{DirExpandResult, FileInfo, PathSourceMap, RecursiveEntry, SyncDecision};
 
 pub async fn run(
     ctx: &Context,
@@ -131,9 +131,13 @@ async fn sync_inner(
     if all_paths.is_empty() && recursive_entries.is_empty() {
         if verbose {
             if names.is_empty() && positional.is_empty() {
-                println!("Nothing to sync. Pass paths and/or -n/--name (named [[sync]] entries).");
+                crate::outln!(
+                    "Nothing to sync. Pass paths and/or -n/--name (named [[sync]] entries)."
+                );
             } else {
-                println!("No sync paths resolved. Check -n/--name values or pass paths directly.");
+                crate::outln!(
+                    "No sync paths resolved. Check -n/--name values or pass paths directly."
+                );
             }
         } else {
             tracing::info!("No sync paths resolved from --name entries or positional paths");
@@ -153,7 +157,7 @@ async fn sync_inner(
 
     if hosts.len() < 2 && (!all_paths.is_empty() || !recursive_entries.is_empty()) {
         if verbose {
-            println!("Need at least 2 hosts for sync (found {})", hosts.len());
+            crate::outln!("Need at least 2 hosts for sync (found {})", hosts.len());
         } else {
             tracing::info!("Need at least 2 hosts for sync (found {})", hosts.len());
         }
@@ -181,7 +185,7 @@ async fn sync_inner(
             .join(", "),
     };
     if verbose {
-        println!("\n── Sync: {} ──", label);
+        crate::outln!("\n── Sync: {} ──", label);
     }
 
     let (pool, _connected) = SshPool::setup_with_options(
@@ -222,7 +226,7 @@ async fn sync_inner(
 
     if reachable_hosts.len() < 2 && !all_paths.is_empty() {
         if verbose {
-            println!(
+            crate::outln!(
                 "Need at least 2 reachable hosts for sync (found {})",
                 reachable_hosts.len()
             );
@@ -239,6 +243,9 @@ async fn sync_inner(
             .chain(pool.sftp_failed_hosts().into_iter().map(|(n, _)| n))
             .collect();
         pool.shutdown().await;
+        if !dry_run {
+            log_sync(ctx, &host_file_map, &summary).await?;
+        }
         let report = build_sync_report(
             executed_at,
             mode,
@@ -273,6 +280,7 @@ async fn sync_inner(
             &mut modes,
             &sessions,
             verbose,
+            &mut summary,
         )
         .await?;
 
@@ -316,6 +324,7 @@ async fn sync_inner(
             push_missing,
             verbose,
             &mut summary,
+            &mut host_file_map,
         )
         .await
     }
@@ -334,6 +343,10 @@ async fn sync_inner(
     };
 
     pool.shutdown().await;
+    // Before `phases?`: transfers that already happened stay on record.
+    if !dry_run {
+        log_sync(ctx, &host_file_map, &summary).await?;
+    }
     phases?;
 
     if verbose {
@@ -376,6 +389,7 @@ async fn expand_paths(
     modes: &mut HashMap<String, u32>,
     sessions: &Arc<dyn SessionPool>,
     verbose: bool,
+    summary: &mut SyncSummary,
 ) -> Result<()> {
     // Step 3.5: Expand directory paths for entries with a fixed source.
     {
@@ -409,9 +423,11 @@ async fn expand_paths(
                     .await
                     {
                         Ok(expansions) => {
+                            record_partial_listings(src_name, &expansions, summary, verbose);
                             for (path, result) in expansions {
                                 match result {
-                                    DirExpandResult::Directory(files) => {
+                                    DirExpandResult::Directory(files)
+                                    | DirExpandResult::Partial(files) => {
                                         dirs_expanded.insert(path, files);
                                     }
                                     // Missing paths and plain files stay as given.
@@ -420,11 +436,9 @@ async fn expand_paths(
                             }
                         }
                         Err(e) => {
-                            tracing::warn!(
-                                source = %src_name,
-                                error = %e,
-                                "Failed to expand directories from source"
-                            );
+                            record_listing_failure(src_name, &format!("{e:#}"), summary, verbose);
+                            // Unknown contents: nothing to compare.
+                            all_paths.retain(|p| !paths_for_src.contains(p));
                         }
                     }
                 }
@@ -446,7 +460,7 @@ async fn expand_paths(
                             }
                         }
                         if verbose && expanded_files.is_empty() {
-                            println!("  {} (empty directory on source, skipping)", path);
+                            crate::outln!("  {} (empty directory on source, skipping)", path);
                         }
                     } else {
                         new_paths.push(path.clone());
@@ -478,19 +492,30 @@ async fn expand_paths(
 
                 set.spawn(async move {
                     let _permit = sem.acquire().await.unwrap();
-                    expand_directory_paths(&host, &paths, false, timeout, &sessions).await
+                    let result =
+                        expand_directory_paths(&host, &paths, false, timeout, &sessions).await;
+                    (host.name.clone(), result)
                 });
             }
 
             let mut host_results: Vec<HashMap<String, DirExpandResult>> = Vec::new();
             while let Some(joined) = set.join_next().await {
                 match joined {
-                    Ok(Ok(expansions)) => host_results.push(expansions),
-                    Ok(Err(e)) => tracing::warn!(error = %e, "Failed to expand directories"),
+                    Ok((host, Ok(expansions))) => {
+                        record_partial_listings(&host, &expansions, summary, verbose);
+                        host_results.push(expansions)
+                    }
+                    Ok((host, Err(e))) => {
+                        record_listing_failure(&host, &format!("{e:#}"), summary, verbose)
+                    }
                     Err(e) => tracing::warn!(error = %e, "Directory expand task panicked"),
                 }
             }
 
+            // No host could list: a directory must not be compared as a file.
+            if host_results.is_empty() {
+                all_paths.retain(|p| !no_source_paths.contains(p));
+            }
             let dirs_expanded = union_dir_expansions(host_results);
 
             if !dirs_expanded.is_empty() {
@@ -508,7 +533,7 @@ async fn expand_paths(
                             }
                         }
                         if verbose && expanded_files.is_empty() {
-                            println!("  {} (empty directory on all hosts, skipping)", path);
+                            crate::outln!("  {} (empty directory on all hosts, skipping)", path);
                         }
                     } else {
                         new_paths.push(path.clone());
@@ -562,12 +587,19 @@ async fn decide_batch(
         };
         let (scoped_found, scoped_missing) = (&collect.found, &collect.missing);
 
+        if record_unreadable(summary, path, scoped_found, verbose) {
+            continue;
+        }
+
         if scoped_found.is_empty() {
+            if !scoped_missing.is_empty() {
+                record_not_found(summary, path, scoped_missing);
+            }
             if verbose {
                 if !scoped_missing.is_empty() {
-                    println!("  {}: file not found on any reachable host", path);
+                    crate::outln!("  {}: file not found on any reachable host", path);
                 } else {
-                    println!("  {}: no data collected", path);
+                    crate::outln!("  {}: no data collected", path);
                 }
             } else if !scoped_missing.is_empty() {
                 tracing::debug!(path, "file not found on any reachable host");
@@ -617,7 +649,7 @@ async fn decide_batch(
         if decisions.is_empty() {
             let hosts_list: Vec<&str> = scoped_found.iter().map(|f| f.host.as_str()).collect();
             if verbose {
-                println!("  {} (all in sync)", path);
+                crate::outln!("  {} (all in sync)", path);
                 printer::print_host_line("passed", "ok", &hosts_list.join(", "));
             } else {
                 tracing::debug!(path, hosts = %hosts_list.join(", "), "all in sync");
@@ -656,7 +688,7 @@ async fn distribute_batch(
             let mut all_targets: Vec<&str> = d.synced_hosts.iter().map(|s| s.as_str()).collect();
             all_targets.extend(d.target_hosts.iter().map(|s| s.as_str()));
             if verbose {
-                println!(
+                crate::outln!(
                     "  {} → source: {} → targets: [{}] ({})",
                     d.path,
                     d.source_host,
@@ -669,6 +701,7 @@ async fn distribute_batch(
             } else {
                 tracing::debug!(path = %d.path, source = %d.source_host, "[dry-run] would sync");
             }
+            summary.plan(&d.target_hosts, &d.path);
             for h in &d.synced_hosts {
                 host_file_map
                     .entry(h.clone())
@@ -678,22 +711,17 @@ async fn distribute_batch(
             }
         }
         if verbose && !all_decisions.is_empty() {
-            println!("  [dry-run] No changes applied.");
+            crate::outln!("  [dry-run] No changes applied.");
         }
         return Ok(());
     }
-
-    // Collect per-decision DB writes as decisions resolve. Executing
-    // them inside one transaction at the end turns N auto-commit
-    // fsyncs into one (audit §3.5 MED).
-    let mut pending_op_log: Vec<(i64, String, String)> = Vec::new();
 
     for decision in all_decisions {
         if verbose {
             let mut all_targets: Vec<&str> =
                 decision.synced_hosts.iter().map(|s| s.as_str()).collect();
             all_targets.extend(decision.target_hosts.iter().map(|s| s.as_str()));
-            println!(
+            crate::outln!(
                 "  {} → source: {} → targets: [{}] ({})",
                 decision.path,
                 decision.source_host,
@@ -731,13 +759,6 @@ async fn distribute_batch(
                     } else {
                         tracing::debug!(hosts = %succeeded.join(", "), "synced");
                     }
-
-                    let now = chrono::Utc::now().timestamp();
-                    pending_op_log.push((
-                        now,
-                        decision.source_host.clone(),
-                        format!("sync {}", decision.path),
-                    ));
                 }
 
                 if !failed_uploads.is_empty() {
@@ -791,14 +812,6 @@ async fn distribute_batch(
         }
     }
 
-    flush_sync_rows(
-        ctx,
-        SyncRows {
-            op_log: pending_op_log,
-        },
-    )
-    .await?;
-
     Ok(())
 }
 
@@ -818,8 +831,8 @@ async fn run_recursive_entries(
     push_missing: bool,
     verbose: bool,
     summary: &mut SyncSummary,
+    host_file_map: &mut HashMap<String, (Vec<String>, Vec<String>)>,
 ) -> Result<()> {
-    let mut rows = SyncRows::default();
     for (entry, hosts_for_entry, effective_source) in recursive_entries {
         let scoped_hosts: Vec<Arc<HostEntry>> = reachable_hosts
             .iter()
@@ -836,13 +849,17 @@ async fn run_recursive_entries(
                     .await
                 {
                     Ok(expansions) => {
+                        record_partial_listings(src_name, &expansions, summary, verbose);
                         let mut paths = Vec::new();
                         for p in &entry.paths {
                             match expansions.get(p) {
-                                Some(DirExpandResult::Directory(files)) => {
+                                Some(
+                                    DirExpandResult::Directory(files)
+                                    | DirExpandResult::Partial(files),
+                                ) => {
                                     if files.is_empty() {
                                         if verbose {
-                                            println!(
+                                            crate::outln!(
                                                 "  {} (empty directory on source, skipping)",
                                                 p
                                             );
@@ -862,12 +879,8 @@ async fn run_recursive_entries(
                         paths
                     }
                     Err(e) => {
-                        tracing::warn!(
-                            source = %src_name,
-                            error = %e,
-                            "Failed to expand directories from source, falling back to original paths"
-                        );
-                        entry.paths.clone()
+                        record_listing_failure(src_name, &format!("{e:#}"), summary, verbose);
+                        continue;
                     }
                 }
             } else {
@@ -886,16 +899,26 @@ async fn run_recursive_entries(
                 let sem = semaphore.clone();
                 set.spawn(async move {
                     let _permit = sem.acquire().await.unwrap();
-                    expand_directory_paths(&host, &paths, true, timeout, &sessions).await
+                    let result =
+                        expand_directory_paths(&host, &paths, true, timeout, &sessions).await;
+                    (host.name.clone(), result)
                 });
             }
             let mut host_results: Vec<HashMap<String, DirExpandResult>> = Vec::new();
             while let Some(joined) = set.join_next().await {
                 match joined {
-                    Ok(Ok(expansions)) => host_results.push(expansions),
-                    Ok(Err(e)) => tracing::warn!(error = %e, "Failed to expand directories"),
+                    Ok((host, Ok(expansions))) => {
+                        record_partial_listings(&host, &expansions, summary, verbose);
+                        host_results.push(expansions)
+                    }
+                    Ok((host, Err(e))) => {
+                        record_listing_failure(&host, &format!("{e:#}"), summary, verbose)
+                    }
                     Err(e) => tracing::warn!(error = %e, "Directory expand task panicked"),
                 }
+            }
+            if host_results.is_empty() {
+                continue;
             }
             let dirs_expanded = union_dir_expansions(host_results);
             let mut paths = Vec::new();
@@ -903,7 +926,7 @@ async fn run_recursive_entries(
                 match dirs_expanded.get(p) {
                     Some(files) if files.is_empty() => {
                         if verbose {
-                            println!("  {} (empty directory on all hosts, skipping)", p);
+                            crate::outln!("  {} (empty directory on all hosts, skipping)", p);
                         }
                     }
                     Some(files) => paths.extend(files.iter().cloned()),
@@ -917,7 +940,7 @@ async fn run_recursive_entries(
             continue;
         }
 
-        let res = sync_path_across(
+        sync_path_across(
             ctx,
             &scoped_hosts,
             &expanded_paths,
@@ -929,42 +952,110 @@ async fn run_recursive_entries(
             Arc::clone(sessions),
             summary,
             !verbose,
-            &mut rows,
+            host_file_map,
         )
-        .await;
-        if let Err(e) = res {
-            // Keep the rows of transfers that already happened.
-            flush_sync_rows(ctx, rows).await?;
-            return Err(e);
-        }
+        .await?;
     }
 
-    flush_sync_rows(ctx, rows).await
+    Ok(())
 }
 
-/// DB rows produced by successful transfers, written together by
-/// [`flush_sync_rows`] in one transaction instead of one auto-commit each.
-#[derive(Default)]
-pub(crate) struct SyncRows {
-    /// `(timestamp, source_host, action)`
-    pub(crate) op_log: Vec<(i64, String, String)>,
+/// Report every directory a host could list only in part.
+fn record_partial_listings(
+    host: &str,
+    expansions: &HashMap<String, DirExpandResult>,
+    summary: &mut SyncSummary,
+    verbose: bool,
+) {
+    for (path, result) in expansions {
+        if matches!(result, DirExpandResult::Partial(_)) {
+            record_listing_failure(
+                host,
+                &format!("not all of '{path}' could be read"),
+                summary,
+                verbose,
+            );
+        }
+    }
 }
 
-/// Write collected `operation_log` rows in one transaction. Row failures only
-/// warn. (`sync_state` is no longer written: its rows were placeholders that
-/// nothing read, B19.)
-async fn flush_sync_rows(ctx: &Context, rows: SyncRows) -> Result<()> {
-    if rows.op_log.is_empty() {
+fn record_listing_failure(host: &str, reason: &str, summary: &mut SyncSummary, verbose: bool) {
+    let msg = format!("directory listing failed: {reason}");
+    if verbose {
+        printer::print_host_line(host, "error", &msg);
+    }
+    tracing::warn!(host = %host, error = %reason, "directory listing failed");
+    summary.add_host_failure(host, &msg);
+}
+
+/// A copy that cannot be hashed is unknown, not equal to anything: the file is
+/// left alone on every host and the unreadable copies are reported (B88).
+fn record_unreadable(
+    summary: &mut SyncSummary,
+    path: &str,
+    found: &[FileInfo],
+    show: bool,
+) -> bool {
+    let failed: Vec<(String, String)> = found
+        .iter()
+        .filter(|f| f.hash.is_empty())
+        .map(|f| (f.host.clone(), "cannot read file to compare it".to_string()))
+        .collect();
+    if failed.is_empty() {
+        return false;
+    }
+    for (host, msg) in &failed {
+        if show {
+            printer::print_host_line(host, "error", &format!("{path}: {msg}"));
+        }
+        tracing::warn!(host = %host, path, "{msg}");
+    }
+    summary.complete_file(path, &[], &[], &failed);
+    true
+}
+
+fn record_not_found(summary: &mut SyncSummary, path: &str, missing: &[String]) {
+    let mut hosts = missing.to_vec();
+    hosts.sort();
+    summary.add_skip_with_reason(
+        path,
+        &hosts.join(", "),
+        "file not found on any reachable host",
+    );
+}
+
+/// Write one `operation_log` row per receiving host and file, and one per
+/// failure (B104).
+async fn log_sync(
+    ctx: &Context,
+    host_file_map: &HashMap<String, (Vec<String>, Vec<String>)>,
+    summary: &SyncSummary,
+) -> Result<()> {
+    let now = chrono::Utc::now().timestamp();
+    let mut rows: Vec<(String, String, &str, Option<String>)> = Vec::new();
+    for (host, (synced, _)) in host_file_map {
+        for path in synced {
+            rows.push((host.clone(), format!("sync {path}"), "ok", None));
+        }
+    }
+    for e in &summary.errors {
+        let action = match &e.path {
+            Some(p) => format!("sync {p}"),
+            None => "sync".to_string(),
+        };
+        rows.push((e.host.clone(), action, "error", Some(e.message.clone())));
+    }
+    if rows.is_empty() {
         return Ok(());
     }
     ctx.db
         .transaction(move |tx| -> Result<()> {
-            for (now, source_host, action) in &rows.op_log {
+            for (host, action, status, note) in &rows {
                 if let Err(e) = tx.execute(
                     "INSERT INTO operation_log \
-                     (timestamp, command, host, action, status, duration_ms) \
-                     VALUES (?1, 'sync', ?2, ?3, 'ok', 0)",
-                    rusqlite::params![now, source_host, action],
+                     (timestamp, command, host, action, status, duration_ms, note) \
+                     VALUES (?1, 'sync', ?2, ?3, ?4, 0, ?5)",
+                    rusqlite::params![now, host, action, status, note],
                 ) {
                     tracing::warn!(error = %e, "failed to record operation_log entry");
                 }
@@ -1000,7 +1091,7 @@ async fn sync_path_across(
     sessions: Arc<dyn SessionPool>,
     summary: &mut SyncSummary,
     quiet: bool,
-    rows: &mut SyncRows,
+    host_file_map: &mut HashMap<String, (Vec<String>, Vec<String>)>,
 ) -> Result<()> {
     if paths.is_empty() {
         return Ok(());
@@ -1015,15 +1106,20 @@ async fn sync_path_across(
             continue;
         };
 
+        if record_unreadable(summary, path, &collect_result.found, !quiet) {
+            continue;
+        }
+
         if collect_result.found.is_empty() {
             if !collect_result.missing.is_empty() {
+                record_not_found(summary, path, &collect_result.missing);
                 if !quiet {
-                    println!("  {}: file not found on any reachable host", path);
+                    crate::outln!("  {}: file not found on any reachable host", path);
                 } else {
                     tracing::debug!(path, "file not found on any reachable host");
                 }
             } else if !quiet {
-                println!("  {}: no data collected", path);
+                crate::outln!("  {}: no data collected", path);
             } else {
                 tracing::debug!(path, "no data collected");
             }
@@ -1084,7 +1180,7 @@ async fn sync_path_across(
                 .map(|f| f.host.as_str())
                 .collect();
             if !quiet {
-                println!("  {} (all in sync)", path);
+                crate::outln!("  {} (all in sync)", path);
                 printer::print_host_line("passed", "ok", &hosts_list.join(", "));
             } else {
                 tracing::debug!(path, hosts = %hosts_list.join(", "), "all in sync");
@@ -1098,7 +1194,7 @@ async fn sync_path_across(
                 decision.synced_hosts.iter().map(|s| s.as_str()).collect();
             all_targets.extend(decision.target_hosts.iter().map(|s| s.as_str()));
             if !quiet {
-                println!(
+                crate::outln!(
                     "  {} → source: {} → targets: [{}] ({})",
                     decision.path,
                     decision.source_host,
@@ -1122,7 +1218,15 @@ async fn sync_path_across(
                 }
             }
 
+            for h in &decision.synced_hosts {
+                host_file_map
+                    .entry(h.clone())
+                    .or_default()
+                    .1
+                    .push(decision.path.clone());
+            }
             if dry_run {
+                summary.plan(&decision.target_hosts, &decision.path);
                 continue;
             }
 
@@ -1134,13 +1238,6 @@ async fn sync_path_across(
                         } else {
                             tracing::debug!(hosts = %succeeded.join(", "), "synced");
                         }
-
-                        let now = chrono::Utc::now().timestamp();
-                        rows.op_log.push((
-                            now,
-                            decision.source_host.clone(),
-                            format!("sync {}", decision.path),
-                        ));
                     }
 
                     if !failed_uploads.is_empty() {
@@ -1153,6 +1250,13 @@ async fn sync_path_across(
                         }
                     }
 
+                    for target in &succeeded {
+                        host_file_map
+                            .entry(target.clone())
+                            .or_default()
+                            .0
+                            .push(decision.path.clone());
+                    }
                     summary.complete_file(
                         &decision.path,
                         &decision.synced_hosts,
@@ -1186,7 +1290,7 @@ async fn sync_path_across(
     }
 
     if dry_run && !quiet {
-        println!("  [dry-run] No changes applied.");
+        crate::outln!("  [dry-run] No changes applied.");
     }
 
     Ok(())

@@ -223,6 +223,8 @@ Accepts `-a/--all`, `-g/--group`, `-h/--host`, `-s/--shell`, `--skip`, `--serial
 - `-o, --out [PATH]`: Write structured **OperationReport** to `.json` or `.html`.
 - `-H, --help`: Print help.
 
+A wildcard always copies into `REMOTE`, even when it matches one file. A local path ending in `..` is resolved first, so it is copied under that folder's own name. A host where any file fails to copy counts as failed.
+
 #### Directory recursion and symlinks
 When copying directories recursively:
 - Symbolic links are not followed (to avoid filesystem recursion loops) and are reported as warnings.
@@ -349,7 +351,7 @@ The CLI adheres to the following exit code contract:
 In multi-host operations (`check`, `sync`, `cp`, `run`, `exec`), an individual host's connectivity failure, command error or probe timeout does **not** abort the run; every other host still completes.
 
 Instead:
-1. Per-host progress and errors stream to `stdout` / `stderr`.
+1. Per-host progress and errors stream to `stdout`; log diagnostics (warnings, `-v`) go to `stderr`. Control characters in remote output are printed as escapes (`\u{1b}`), and a closed pipe (`| head`) is ignored.
 2. A post-execution summary is printed (e.g. `2 succeeded, 1 failed, 0 skipped`).
 3. Individual failures are recorded in the SQLite database and included in `-o/--out` reports.
 4. The exit code reflects the per-host results ([ADR 0004](../adr/0004-host-failure-exit-codes.md), `CommandReport::host_outcome`):
@@ -357,7 +359,7 @@ Instead:
    - `3`: some hosts failed and at least one succeeded.
    - `4`: every host that ran failed.
 
-   A host fails when its status is `offline` (including a remote command that exited non-zero), `unreachable`, `timedout` or `error`; `online` and `partial` count as success. `--dry-run` for `check`, `run`, `exec` and `cp` contacts no host and exits `0`; `sync --dry-run` connects to compare files, so its host failures count. `init`, `checkout`, `list`, `log` and `config` never use `3` or `4`.
+   A host fails when its status is `offline` (including a remote command that exited non-zero), `unreachable`, `timedout` or `error`; `online` and `partial` (some `check` metrics failed) count as success. `--dry-run` for `check`, `run`, `exec` and `cp` contacts no host and exits `0`; `sync --dry-run` connects to compare files, so its host failures count. `init`, `checkout`, `list`, `log` and `config` never use `3` or `4`.
 
 ---
 

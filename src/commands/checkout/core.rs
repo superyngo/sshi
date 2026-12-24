@@ -57,7 +57,7 @@ impl DisplayColumns {
 
 /// Pure command core: resolves targets, reads the latest (or combined-view)
 /// snapshots from the DB, and returns a typed [`CheckoutReport`]. No
-/// `println!`, no `printer::*`, no `stdin`.
+/// `crate::outln!`, no `printer::*`, no `stdin`.
 pub(crate) fn checkout_core(ctx: &Context, combined_view: bool) -> Result<CheckoutReport> {
     let executed_at = chrono::Utc::now().to_rfc3339();
     let hosts = ctx.resolve_hosts()?;

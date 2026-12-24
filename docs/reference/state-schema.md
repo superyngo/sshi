@@ -242,6 +242,10 @@ CREATE INDEX IF NOT EXISTS idx_operation_log_host
 
 ---
 
+`sync` rows name the host that received the file (`sync <path>`, or `sync` for a host-level failure). `run`, `exec`, `cp` and `check` also record a row for a host that could not be reached.
+
+---
+
 ## Retention and cleanup policy
 
 Historical data is pruned according to the time-based retention policy implemented in `src/state/retention.rs`.
@@ -253,6 +257,8 @@ Retention cleanup is invoked automatically at the end of each `sshi check` execu
 ```rust
 retention::cleanup(&ctx.db, ctx.config.settings.data_retention_days).await?;
 ```
+
+A cleanup failure is logged as a warning and does not fail `check`.
 
 Because `check` can be executed periodically via cron, CLI, or TUI, cleanup runs regularly without requiring a separate background daemon.
 

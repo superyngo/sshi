@@ -163,12 +163,19 @@ If all hosts possessing the file share identical non-empty SHA-256 hashes:
 
 When hashes differ across reachable hosts, the configured `ConflictStrategy` dictates the resolution:
 
+#### Unknown state
+
+Nothing unknown counts as in sync:
+- A copy that cannot be hashed (`NOHASH`) leaves that file untouched on every host and is an error for each host holding such a copy.
+- A directory listing that fails is a host failure. From a fixed source, nothing under it is synced; otherwise the other hosts' files still are. A partly readable directory (an unreadable subfolder) syncs what was listed and reports the failure (`Sh` hosts; Windows listings are not checked).
+- A path found on no reachable host is listed as skipped (exit code unaffected).
+
 #### 1. `ConflictStrategy::Newest` (Default)
 - **Source Selection**: The host with the highest modification time (`mtime`) is selected as the authoritative source (`file_infos.iter().max_by_key(|f| f.mtime)`).
 - **Target Hosts**: Every reachable host with a differing hash (`f.hash != source.hash`), plus any missing hosts if `push_missing` is enabled.
 - **Synced Hosts**: Hosts that already match the source hash (`f.hash == source.hash`).
 - **Reason**: Formatted as `"newest mtime: <timestamp>"` (or `"in sync on reachable hosts, pushing to N missing"`).
-- **Ties**: If two or more hosts share the newest `mtime` (whole seconds) and their contents differ, or a tied host's hash is unknown (`NOHASH`), "newest" cannot order them. The file is skipped as a conflict (`skip_conflict_hosts` → `newest_tie_hosts`) with reason `equal newest mtime but different contents (conflict_strategy = newest)`, listing the tied hosts; nothing is overwritten. Resolve with `--source`. Equal mtimes with equal contents stay in sync.
+- **Ties**: If two or more hosts share the newest `mtime` (whole seconds) and their contents differ, "newest" cannot order them. The file is skipped as a conflict (`skip_conflict_hosts` → `newest_tie_hosts`) with reason `equal newest mtime but different contents (conflict_strategy = newest)`, listing the tied hosts; nothing is overwritten. Resolve with `--source`. Equal mtimes with equal contents stay in sync.
 
 #### 2. `ConflictStrategy::Skip`
 - **Conflict Handling**: If more than one distinct hash exists across reachable hosts (`hashes.len() > 1`), `sshi` emits **no** `SyncDecision` and leaves every copy unmodified. The caller detects this case first via `decide::skip_conflict_hosts` and records the path as **skipped** in the summary with the reason "contents differ between hosts" and the hosts involved — it is never counted as in sync.
@@ -220,7 +227,7 @@ When `--dry-run` is specified:
 ### Persistence & Reporting
 
 After successful distribution:
-1. **SQLite Database Update**: Appends entries to `operation_log` in a single SQLite transaction (the legacy `sync_state` table is no longer written).
+1. **SQLite Database Update**: at the end of the run (not for `--dry-run`), `log_sync` writes one `operation_log` row per receiving host and file, and one per failure with its reason, in one transaction (the legacy `sync_state` table is no longer written).
 2. **Summary & Progress**: Updates `SyncSummary` counters (`files_synced`, `files_partial`, `files_failed`, `transfers_synced`, `transfers_failed`, etc.) and dispatches event notifications to `ProgressSink` (updating the CLI progress or TUI view).
 
 ---
@@ -231,4 +238,4 @@ Entries configured with `recursive = true` are processed in Phase 4 (`commands::
 
 1. **Directory Expansion**: Expands directory contents on the source host (or, when no fixed source is specified, expands on every host in the entry's scope in parallel and takes the union via `union_dir_expansions`, so a file present on any host is synced; a directory empty on every host is skipped, and a path that is a directory nowhere is synced as a single file).
 2. **Batch Metadata Collection & Pooled Distribution**: Executes `sync_path_across` for all expanded file paths of the entry, batch-collecting metadata (`batch_collect_all_metadata`: one exec per host per chunk — `chunk_paths` keeps each command under a per-shell budget, `batch_cmd_budget`: 32 KiB sh, 16 KiB PowerShell, 6 KiB cmd — with a timeout of `timeout` seconds per path in the chunk), evaluating `SyncDecision`s per path, and executing transfers via `distribute_pooled` under `ConcurrencyLimiter` per-host and global caps.
-3. **Recording**: Each synchronized file adds its `operation_log` row to a `SyncRows` buffer; `flush_sync_rows` writes them in one transaction after the last recursive entry (or before returning an error, so completed transfers are still recorded). The batch path uses the same helper. Progress updates still go to the caller's `ProgressSink` per file.
+3. **Recording**: results join the same per-host lists as the batch path, so `--out` reports and `log_sync` cover recursive entries.

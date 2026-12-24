@@ -332,7 +332,7 @@ async fn sync_path_across_distributes_newest_to_older() {
     );
     let sessions: Arc<dyn SessionPool> = mock.clone();
     let mut summary = SyncSummary::default();
-    let mut rows = crate::commands::sync::SyncRows::default();
+    let mut files = Default::default();
 
     sync_path_across(
         &ctx,
@@ -346,7 +346,7 @@ async fn sync_path_across_distributes_newest_to_older() {
         sessions,
         &mut summary,
         true, // quiet
-        &mut rows,
+        &mut files,
     )
     .await
     .unwrap();
@@ -357,8 +357,8 @@ async fn sync_path_across_distributes_newest_to_older() {
     assert_eq!(mock.uploads().len(), 1);
     assert_eq!(mock.uploads()[0].0, "host-a");
     // B5: DB rows are collected for one transaction, not written per file.
-    assert_eq!(rows.op_log.len(), 1);
-    assert_eq!(rows.op_log[0].1, "host-b");
+    // Recorded under the receiving host (B104).
+    assert_eq!(files["host-a"].0.len(), 1);
 }
 
 /// `sync_path_across` all-in-sync: no uploads, no downloads.
@@ -384,7 +384,7 @@ async fn sync_path_across_in_sync_no_io() {
     );
     let sessions: Arc<dyn SessionPool> = mock.clone();
     let mut summary = SyncSummary::default();
-    let mut rows = crate::commands::sync::SyncRows::default();
+    let mut files = Default::default();
 
     sync_path_across(
         &ctx,
@@ -398,7 +398,7 @@ async fn sync_path_across_in_sync_no_io() {
         sessions,
         &mut summary,
         true,
-        &mut rows,
+        &mut files,
     )
     .await
     .unwrap();
@@ -427,6 +427,7 @@ async fn run_recursive_entries_empty_returns_noop() {
         true,
         false,
         &mut summary,
+        &mut Default::default(),
     )
     .await
     .unwrap();
@@ -485,6 +486,7 @@ async fn run_recursive_entries_without_source_unions_expansions() {
         true,
         false,
         &mut summary,
+        &mut Default::default(),
     )
     .await
     .unwrap();
@@ -683,6 +685,7 @@ async fn run_recursive_entries_batch_exec_count_is_order_of_hosts() {
         true,
         false,
         &mut summary,
+        &mut Default::default(),
     )
     .await
     .unwrap();
@@ -696,4 +699,42 @@ async fn run_recursive_entries_batch_exec_count_is_order_of_hosts() {
         "exec count must be O(hosts), not O(hosts × files); got {:?}",
         mock.exec_calls()
     );
+}
+
+/// B88: copies that cannot be hashed are errors, not "all in sync".
+#[tokio::test]
+async fn unreadable_copies_are_reported_not_in_sync() {
+    let ctx = build_ctx();
+    let hosts = vec![sh_host("host-a"), sh_host("host-b")];
+    let sessions: Arc<dyn SessionPool> = Arc::new(
+        MockSessionPool::new(vec!["host-a".into(), "host-b".into()])
+            .with_exec(
+                "host-a",
+                "---FILE:",
+                sh_batch_output("$HOME/u", 1000, 3, "NOHASH"),
+            )
+            .with_exec(
+                "host-b",
+                "---FILE:",
+                sh_batch_output("$HOME/u", 1000, 3, "NOHASH"),
+            ),
+    );
+    let mut summary = SyncSummary::default();
+    let decisions = decide_batch(
+        &ctx,
+        &hosts,
+        &["~/u".to_string()],
+        &HashMap::new(),
+        &sessions,
+        Some("host-a"),
+        true,
+        false,
+        &mut summary,
+    )
+    .await
+    .unwrap();
+    assert!(decisions.is_empty());
+    assert_eq!(summary.files_synced, 0);
+    assert_eq!(summary.files_failed, 1);
+    assert_eq!(summary.errors.len(), 2);
 }

@@ -36,6 +36,12 @@ const DEFAULT_FILTER: &str = "russh=error,ssh_key=error,zeroize=error,info";
 /// `try_init` installs (B69).
 const VERBOSE_FILTER: &str = "sshi=debug,russh=info,ssh_key=warn,info";
 
+/// Color diagnostics only for a terminal that allows it.
+fn color_stderr() -> bool {
+    use std::io::IsTerminal;
+    std::io::stderr().is_terminal() && sshi::output::printer::no_color_allows()
+}
+
 /// Initialize tracing subscriber with appropriate log level filtering.
 ///
 /// When `silent` is true (TUI mode), the fmt writer goes to `std::io::sink()`
@@ -72,7 +78,11 @@ fn init_tracing(verbose: bool, silent: bool) -> Option<sshi::tui::log_layer::Log
             .expect("failed to set tracing subscriber");
         Some(log_handle)
     } else {
-        let fmt_layer = fmt::layer().with_target(false).with_filter(filter);
+        let fmt_layer = fmt::layer()
+            .with_target(false)
+            .with_writer(std::io::stderr)
+            .with_ansi(color_stderr())
+            .with_filter(filter);
         Registry::default()
             .with(fmt_layer)
             .try_init()
@@ -93,7 +103,12 @@ fn init_tracing(verbose: bool, _silent: bool) {
         EnvFilter::new(DEFAULT_FILTER)
     };
 
-    fmt().with_env_filter(filter).with_target(false).init();
+    fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .with_ansi(color_stderr())
+        .init();
 }
 
 /// Exit `3` (some hosts failed) or `4` (all failed) per ADR 0004; `Ok` otherwise.

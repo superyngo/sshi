@@ -194,6 +194,8 @@ pub fn to_operation_report(report: &CommandReport, mode: &TargetMode) -> Operati
                         output: serde_json::json!({
                             "files_synced": h.synced_paths,
                             "files_skipped": h.skipped_paths,
+                            "files_planned": h.planned_paths,
+                            "errors": h.errors,
                         }),
                     }
                 })
@@ -423,7 +425,7 @@ pub fn maybe_write_report(
     };
     let op = to_operation_report(report, mode);
     let path = write_report(&op, out, command_label, default_format)?;
-    println!("Report written to {}", path);
+    crate::outln!("Report written to {}", path);
     Ok(())
 }
 
@@ -670,6 +672,7 @@ mod tests {
                 files_skipped: 1,
                 synced_paths: vec!["~/a".to_string()],
                 skipped_paths: vec!["~/b".to_string()],
+                planned_paths: Vec::new(),
                 errors: Vec::new(),
             }],
         });

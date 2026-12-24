@@ -393,7 +393,7 @@ pub(crate) fn skip_list(config: &crate::config::schema::AppConfig, skip: &[Strin
 /// `remove_stale_hosts`); the keyscan / key-copy answers never reach
 /// `init_core` — the wrapper runs those retry flows itself.
 ///
-/// No `println!`, no `printer::*`, no `stdin` reads. Per-host detect events
+/// No `crate::outln!`, no `printer::*`, no `stdin` reads. Per-host detect events
 /// stream via `progress`.
 pub async fn init_core(
     ctx: &Context,

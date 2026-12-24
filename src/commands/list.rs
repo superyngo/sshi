@@ -36,44 +36,47 @@ pub async fn run(ctx: &Context, output: &crate::cli::OutputArgs) -> Result<()> {
     } = list_core(ctx)?;
 
     // ── Hosts ──
-    println!("── Hosts ({}) ──", hosts.len());
-    println!("  {:<16} {:<20} {:<12} Groups", "Name", "SSH Host", "Shell");
-    println!("  {}", "-".repeat(64));
+    crate::outln!("── Hosts ({}) ──", hosts.len());
+    crate::outln!("  {:<16} {:<20} {:<12} Groups", "Name", "SSH Host", "Shell");
+    crate::outln!("  {}", "-".repeat(64));
     for h in &hosts {
         let groups = if h.groups.is_empty() {
             "-".to_string()
         } else {
             h.groups.join(", ")
         };
-        println!(
+        crate::outln!(
             "  {:<16} {:<20} {:<12} {}",
-            h.name, h.ssh_host, h.shell, groups
+            h.name,
+            h.ssh_host,
+            h.shell,
+            groups
         );
     }
 
     // ── Checks ──
-    println!("\n── Check Entries ({}) ──", checks.len());
+    crate::outln!("\n── Check Entries ({}) ──", checks.len());
     if checks.is_empty() {
-        println!("  (none)");
+        crate::outln!("  (none)");
     } else {
         for (i, entry) in checks.iter().enumerate() {
-            println!("  [{}] name: {}", i + 1, entry_name(&entry.name));
+            crate::outln!("  [{}] name: {}", i + 1, entry_name(&entry.name));
             if !entry.enabled.is_empty() {
-                println!("      enabled: {}", entry.enabled.join(", "));
+                crate::outln!("      enabled: {}", entry.enabled.join(", "));
             }
             for p in &entry.path {
-                println!("      path: {} ({})", p.path, p.label);
+                crate::outln!("      path: {} ({})", p.path, p.label);
             }
         }
     }
 
     // ── Sync ──
-    println!("\n── Sync Entries ({}) ──", syncs.len());
+    crate::outln!("\n── Sync Entries ({}) ──", syncs.len());
     if syncs.is_empty() {
-        println!("  (none)");
+        crate::outln!("  (none)");
     } else {
         for (i, entry) in syncs.iter().enumerate() {
-            println!(
+            crate::outln!(
                 "  [{}] name: {}  paths: {}",
                 i + 1,
                 entry_name(&entry.name),

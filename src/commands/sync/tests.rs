@@ -636,3 +636,14 @@ fn windows_batch_hash_tolerates_unreadable_files() {
     );
     assert!(ps.contains("NOHASH"), "{ps}");
 }
+
+/// B88: a listing that hit an error is marked, not passed off as complete.
+#[test]
+fn dir_listing_with_errors_is_partial() {
+    let out = "---PATH:~/d\nDIR\n---ERR\n~/d/a\n";
+    let result = parse_dir_expand_output(out, &["~/d".to_string()]);
+    assert_eq!(
+        result["~/d"],
+        DirExpandResult::Partial(vec!["~/d/a".to_string()])
+    );
+}

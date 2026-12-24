@@ -65,8 +65,8 @@ impl Summary {
     }
 
     pub fn print(&self) {
-        println!();
-        println!("── Summary ──────────────────────────────");
+        crate::outln!();
+        crate::outln!("── Summary ──────────────────────────────");
         print!("  {} succeeded", self.succeeded);
         if self.failed > 0 {
             print!("  {} failed", self.failed);
@@ -74,10 +74,10 @@ impl Summary {
         if self.skipped > 0 {
             print!("  {} skipped", self.skipped);
         }
-        println!();
+        crate::outln!();
 
         for line in detail_lines(&self.errors, &self.skip_reasons) {
-            println!("{line}");
+            crate::outln!("{line}");
         }
     }
 }
@@ -107,6 +107,9 @@ pub struct SyncSummary {
     // Error/skip details (reuse existing types)
     pub errors: Vec<ErrorEntry>,
     pub skip_reasons: Vec<SkipReason>,
+
+    /// `(host, path)` a dry run would write.
+    pub planned: Vec<(String, String)>,
 }
 
 impl SyncSummary {
@@ -178,6 +181,12 @@ impl SyncSummary {
         });
     }
 
+    /// Record what a dry run would write.
+    pub fn plan(&mut self, targets: &[String], path: &str) {
+        let planned = targets.iter().map(|h| (h.clone(), path.to_string()));
+        self.planned.extend(planned);
+    }
+
     /// Record a skipped file.
     pub fn add_skip_with_reason(&mut self, path: &str, host: &str, reason: &str) {
         self.files_skipped += 1;
@@ -189,8 +198,8 @@ impl SyncSummary {
     }
 
     pub fn print(&self) {
-        println!();
-        println!("── Summary ──────────────────────────────");
+        crate::outln!();
+        crate::outln!("── Summary ──────────────────────────────");
 
         // File-level line
         let mut file_parts = Vec::new();
@@ -207,7 +216,7 @@ impl SyncSummary {
             file_parts.push(format!("{} skipped", self.files_skipped));
         }
         if !file_parts.is_empty() {
-            println!("  Files:      {}", file_parts.join("  "));
+            crate::outln!("  Files:      {}", file_parts.join("  "));
         }
 
         // Transfer-level line
@@ -225,11 +234,11 @@ impl SyncSummary {
             xfer_parts.push(format!("{} failed({})", self.transfers_failed, hosts));
         }
         if !xfer_parts.is_empty() {
-            println!("  Transfers:  {}", xfer_parts.join("  "));
+            crate::outln!("  Transfers:  {}", xfer_parts.join("  "));
         }
 
         for line in detail_lines(&self.errors, &self.skip_reasons) {
-            println!("{line}");
+            crate::outln!("{line}");
         }
     }
 }
@@ -281,7 +290,7 @@ fn detail_lines(errors: &[ErrorEntry], skip_reasons: &[SkipReason]) -> Vec<Strin
             lines.push(format!("    {} ({}): {}", sr.path, sr.host, sr.reason));
         }
     }
-    lines
+    lines.iter().map(|l| crate::util::sanitize(l)).collect()
 }
 
 #[cfg(test)]

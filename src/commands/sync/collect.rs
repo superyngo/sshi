@@ -211,7 +211,7 @@ pub(crate) fn union_dir_expansions(
     let mut seen_per_dir: HashMap<String, HashSet<String>> = HashMap::new();
     for expansions in host_results {
         for (path, result) in expansions {
-            if let DirExpandResult::Directory(files) = result {
+            if let DirExpandResult::Directory(files) | DirExpandResult::Partial(files) = result {
                 let entry = dirs.entry(path.clone()).or_default();
                 let seen = seen_per_dir.entry(path).or_default();
                 for f in files {
@@ -240,16 +240,7 @@ pub(crate) async fn expand_directory_paths(
     let output = sessions.exec(&source_host.ssh_host, &cmd, timeout).await?;
 
     if !output.success {
-        tracing::warn!(
-            host = %source_host.name,
-            stderr = %output.stderr,
-            "Directory expansion command failed"
-        );
-        let mut result = HashMap::new();
-        for p in paths {
-            result.insert(p.clone(), DirExpandResult::Missing);
-        }
-        return Ok(result);
+        anyhow::bail!("{}", exec_failure(&output));
     }
 
     Ok(parse_dir_expand_output(&output.stdout, paths))
@@ -423,7 +414,7 @@ pub(crate) fn build_dir_expand_cmd(paths: &[String], recursive: bool, shell: She
                    echo \"---PATH:$orig\"; \
                    if [ -d \"$p\" ]; then \
                      echo \"DIR\"; \
-                     find -L \"$p\"{depth} -type f 2>/dev/null | sed \"s|^$HOME/|~/|\" | sort; \
+                     {{ find -L \"$p\"{depth} -type f || echo '---ERR'; }} 2>/dev/null | sed \"s|^$HOME/|~/|\" | sort; \
                    elif [ -e \"$p\" ]; then \
                      echo \"FILE\"; \
                    else \
@@ -490,7 +481,14 @@ pub(crate) fn parse_dir_expand_output(
                     .filter(|l| !l.is_empty())
                     .map(|l| l.to_string())
                     .collect();
-                result.insert(original_path.clone(), DirExpandResult::Directory(files));
+                let (errors, files): (Vec<_>, Vec<_>) =
+                    files.into_iter().partition(|f| f == "---ERR");
+                let listing = if errors.is_empty() {
+                    DirExpandResult::Directory(files)
+                } else {
+                    DirExpandResult::Partial(files)
+                };
+                result.insert(original_path.clone(), listing);
             }
             "FILE" => {
                 result.insert(original_path.clone(), DirExpandResult::File);

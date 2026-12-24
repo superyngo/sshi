@@ -451,6 +451,8 @@ pub struct SyncHostResult {
     pub synced_paths: Vec<String>,
     /// Already-in-sync file paths (length == `files_skipped`).
     pub skipped_paths: Vec<String>,
+    /// Paths a dry run would write to this host.
+    pub planned_paths: Vec<String>,
     pub errors: Vec<String>,
 }
 
