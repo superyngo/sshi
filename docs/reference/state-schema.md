@@ -10,7 +10,7 @@ This document describes the SQLite database architecture, schema migrations, tab
 
 ### Path resolution order
 
-1. **Config override**: If `[settings].state_dir` is configured in `config.toml`, `sshi` uses that directory directly (`state::db::resolved_state_dir`).
+1. **Config override**: If `[settings].state_dir` is configured in `config.toml`, `sshi` uses that directory, with a leading `~` expanded to the home directory (`state::db::resolved_state_dir`).
 2. **XDG**: `$XDG_STATE_HOME/sshi/sshi.db`, if `XDG_STATE_HOME` is set to an absolute path.
 3. **Platform default** (`util::resolve_app_dir`):
    - **Linux**: `~/.local/state/sshi/sshi.db`

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-24
 
+- fix: `~` in `[settings].state_dir` expands to the home directory instead of creating a folder named `~`; a database already created there is not moved (B117)
 - fix: errors from `check`, `run`, `exec`, `cp`, `sync`, `init` and the TUI show the underlying cause (e.g. "Permission denied"), not just the outermost message (B117)
 - fix(tui): the Info and Help popups match the keys (`D` for dry-run, `i` cycles sections, `a` adds in name pickers) and no longer call the Config tab read-only (B117)
 - docs: the SSH transport reference no longer says hashed `known_hosts` entries are not matched or that `--sudo` elevates on Windows (B117)

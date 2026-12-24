@@ -108,7 +108,7 @@ pub fn state_dir() -> Result<PathBuf> {
 /// Single source of truth used by both DB open and TUI state file path.
 pub fn resolved_state_dir(override_dir: Option<&std::path::Path>) -> Result<PathBuf> {
     match override_dir {
-        Some(dir) => Ok(dir.to_path_buf()),
+        Some(dir) => Ok(crate::util::expand_tilde(dir)),
         None => state_dir(),
     }
 }
@@ -405,5 +405,11 @@ mod tests {
             .pragma_query_value(None, "synchronous", |r| r.get(0))
             .unwrap();
         assert_eq!(synchronous, 1);
+    }
+
+    #[test]
+    fn state_dir_override_expands_tilde() {
+        let dir = resolved_state_dir(Some(std::path::Path::new("~/s"))).unwrap();
+        assert_eq!(dir, dirs::home_dir().unwrap().join("s"));
     }
 }
