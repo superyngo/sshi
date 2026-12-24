@@ -26,7 +26,7 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 | 5 | B96, B98 | Remote execution and transfer timeouts (done 2026-12-24) | |
 | 6 | B111, B113, B116 | Tests first, then performance and structure (done 2026-12-24) | |
 | 7 | B94, B110, B112, B123 | Windows and output parsing (B110, B112 done 2026-12-24) | A real Windows host |
-| 8 | B84, B117, B122 | Keyboard-interactive auth and small items | |
+| 8 | B84, B117, B122 | Keyboard-interactive auth and small items (B117, B122 done 2026-12-25) | |
 
 ## Open
 
@@ -34,9 +34,8 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 |---|---|---|---|---|---|---|---|
 | B84 | 2026-11-20 | 2026-11-20 | P3 | Keyboard-interactive auth (ADR 0001 §a) is not in the auth chain. Promoted from Watching: its trigger "russh API confirmed" has fired — the pinned `russh` 0.63.3 client has `Handle::authenticate_keyboard_interactive_start` / `authenticate_keyboard_interactive_respond` | `src/host/auth.rs` `authenticate` (agent → key files → passphrase → password only); `russh` `client::Handle::authenticate_keyboard_interactive_start` | M | Against a server with password auth off and `keyboard-interactive` on, `sshi check` authenticates through the CLI prompt and through the TUI `AuthPopup`, showing each server prompt and hiding input when the server asks for no echo |
 | B94 | 2026-12-23 | 2026-12-23 | P1 | Windows sync: names with `[ ]` and hidden files read as missing and get overwritten; directory expansion returns `~\` paths SFTP cannot open | `src/commands/sync/collect.rs` `build_batch_metadata_cmd`, `build_dir_expand_cmd`, `parse_dir_expand_output`; the cmd branch of `build_dir_expand_cmd` returns absolute paths, which a second folder `sync` treats as extra files for every host (seen 2026-12-23 on a simulated cmd host) | M | On a real Windows host, a directory sync including `a[1].txt` and a hidden file works both ways |
-| B117 | 2026-12-23 | 2026-12-23 | P3 | Smaller items: stale `ssh-transport.md` and Info popup text, error causes hidden by `to_string()`, `state_dir = "~/…"` not expanded, no host-name validation in the TUI, unlabelled UTC log times (the first-run migration race was fixed as B121) | `docs/reference/ssh-transport.md`; `src/tui/app.rs` info text; `src/state/db.rs` `resolved_state_dir`, `migrate`; `src/commands/log.rs` | M | Each item is fixed or split into its own row |
-| B122 | 2026-12-24 | 2026-12-24 | P3 | TUI `check` with a check name that matches no `[[check]]` entry shows "Results — 0 hosts" and no reason; the CLI says why | `src/commands/check.rs` `check_core` returns no hosts when `build_host_check_configs` is empty; the hint is only in `run` | S | The TUI result popup says no check entry matched |
 | B123 | 2026-12-24 | 2026-12-24 | P2 | The cmd metric probes call `wmic`, which newer Windows 11 builds no longer install by default, so those metrics cannot be collected there | `src/metrics/probes/cmd.rs` `command_for` | S | On a Windows host without `wmic`, a cmd host's `cpu_arch`, `memory`, `swap`, `disk`, `cpu_load` and `battery` are collected |
+| B124 | 2026-12-25 | 2026-12-25 | P3 | TUI silently ignores a selected `[[check]]` / `[[sync]]` entry name that was renamed or deleted after it was picked; the CLI refuses an unknown name (found by reading the code, not reproduced) | `src/tui/app/operation.rs` calls `check_core` / `sync_core` without `ensure_check_names` / `ensure_sync_names` | S | The TUI reports the unknown name instead of running without it |
 
 ## Pending verification
 
@@ -74,6 +73,8 @@ Blocked on a person or third party. **Not counted as open.**
 
 | ID | Finding | Closed by |
 |---|---|---|
+| B117 | Stale transport reference and popup text, hidden error causes, literal `~` state directory, unchecked host names, unlabelled UTC times | `5c7b6d2`..`f084f6f` — checked against local sshd and in the TUI |
+| B122 | TUI check with no matching entry showed "0 hosts" and no reason | `4c4dea7` — checked in the TUI |
 | B110 | Unreadable metrics counted as success, localized tools misread, shared labels shared a size, `df` ran twice, cmd probes repeated | `48cdd99`, `566d52d` — checked over SSH against a German-locale container with `sh`, PowerShell 7.4 and a simulated cmd host (path sizes only) |
 | B112 | Upload temp files were synced; names with newlines or outer spaces misparsed | `261140c` — checked over SSH: temp file not copied, `a ` and ` b` copied, newline name reported (exit 3) |
 | B116 | Structure: one sync decide path, one list editor and picker; entry form, results, View data and operations in their own files | `9bc4234`, `90b81a2`, `e11b5a1` |
