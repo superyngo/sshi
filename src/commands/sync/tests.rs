@@ -156,12 +156,12 @@ fn test_build_dir_expand_cmd_powershell() {
     assert!(cmd.contains("Test-Path"));
     assert!(cmd.contains("Get-ChildItem"));
     assert!(
-        !cmd.contains("-Recurse"),
-        "shallow should not have -Recurse"
+        !cmd.contains("Walk $_.FullName"),
+        "shallow should not descend"
     );
 
     let cmd_recursive = build_dir_expand_cmd(&paths, true, ShellType::PowerShell);
-    assert!(cmd_recursive.contains("-Recurse"));
+    assert!(cmd_recursive.contains("Walk $_.FullName"));
 }
 
 #[test]
@@ -633,7 +633,7 @@ fn windows_batch_hash_tolerates_unreadable_files() {
     use crate::config::schema::ShellType;
     let ps = build_batch_metadata_cmd(&["~/a".to_string()], ShellType::PowerShell);
     assert!(
-        ps.contains("Get-FileHash $f -Algorithm SHA256 -ErrorAction SilentlyContinue"),
+        ps.contains("Get-FileHash -LiteralPath $f -Algorithm SHA256 -ErrorAction SilentlyContinue"),
         "{ps}"
     );
     assert!(ps.contains("NOHASH"), "{ps}");

@@ -267,20 +267,7 @@ fn ps_quote_path(p: &str) -> String {
 
 pub(crate) fn build_batch_metadata_cmd(paths: &[String], shell: ShellType) -> String {
     match shell {
-        ShellType::PowerShell => {
-            let expanded: Vec<String> = paths.iter().map(|p| ps_quote_path(p)).collect();
-            format!(
-                "foreach ($f in @({files})) {{ \
-                 \"---FILE:$f\"; \
-                 $i=Get-Item $f -ErrorAction SilentlyContinue; \
-                 if ($i) {{ \
-                   [int64](($i.LastWriteTimeUtc-[datetime]\"1970-01-01\").TotalSeconds), $i.Length -join \" \"; \
-                   $h=Get-FileHash $f -Algorithm SHA256 -ErrorAction SilentlyContinue; if ($h) {{ $h.Hash.ToLower() }} else {{ \"NOHASH\" }} \
-                 }} else {{ \"MISSING\" }} \
-                 }}",
-                files = expanded.join(",")
-            )
-        }
+        ShellType::PowerShell => windows_metadata_script(paths),
         ShellType::Sh => {
             let expanded: Vec<String> = paths.iter().map(|p| sh_quote_path(p)).collect();
             format!(
@@ -292,24 +279,25 @@ pub(crate) fn build_batch_metadata_cmd(paths: &[String], shell: ShellType) -> St
                 files = expanded.join(" ")
             )
         }
-        ShellType::Cmd => {
-            let expanded: Vec<String> = paths
-                .iter()
-                .map(|p| ps_quote_path(&p.replace('/', "\\")))
-                .collect();
-            ps_in_cmd(&format!(
-                "foreach ($f in @({files})){{ \
-                   '---FILE:' + $f; \
-                   $i=Get-Item $f -ErrorAction SilentlyContinue; \
-                   if ($i) {{ \
-                     [int64](($i.LastWriteTimeUtc-[datetime]'1970-01-01').TotalSeconds), $i.Length -join ' '; \
-                     $h=Get-FileHash $f -Algorithm SHA256 -ErrorAction SilentlyContinue; if ($h) {{ $h.Hash.ToLower() }} else {{ \"NOHASH\" }} \
-                   }} else {{ 'MISSING' }} \
-                 }}",
-                files = expanded.join(",")
-            ))
-        }
+        ShellType::Cmd => ps_in_cmd(&windows_metadata_script(paths)),
     }
+}
+
+/// Used by both Windows shells. `-LiteralPath` keeps `[ ]` in a name from being
+/// read as a wildcard; `-Force` finds hidden files (B94).
+fn windows_metadata_script(paths: &[String]) -> String {
+    let files: Vec<String> = paths.iter().map(|p| ps_quote_path(p)).collect();
+    format!(
+        "foreach ($f in @({files})) {{ \
+         '---FILE:' + $f; \
+         $i=Get-Item -Force -LiteralPath $f -ErrorAction SilentlyContinue; \
+         if ($i) {{ \
+           [int64](($i.LastWriteTimeUtc-[datetime]'1970-01-01').TotalSeconds), $i.Length -join ' '; \
+           $h=Get-FileHash -LiteralPath $f -Algorithm SHA256 -ErrorAction SilentlyContinue; if ($h) {{ $h.Hash.ToLower() }} else {{ 'NOHASH' }} \
+         }} else {{ 'MISSING' }} \
+         }}",
+        files = files.join(",")
+    )
 }
 
 pub(crate) fn parse_batch_metadata_output(
@@ -392,26 +380,7 @@ pub(crate) fn parse_batch_metadata_output(
 
 pub(crate) fn build_dir_expand_cmd(paths: &[String], recursive: bool, shell: ShellType) -> String {
     match shell {
-        ShellType::PowerShell => {
-            let expanded: Vec<String> = paths.iter().map(|p| ps_quote_path(p)).collect();
-            let recurse_flag = if recursive { " -Recurse" } else { "" };
-            format!(
-                "$h=$HOME; \
-                 foreach ($p in @({files})) {{ \
-                   $orig=$p -replace [regex]::Escape($h),'~'; \
-                   \"---PATH:$orig\"; \
-                   if (Test-Path $p -PathType Container) {{ \
-                     \"DIR\"; \
-                     Get-ChildItem $p -File{recurse} | ForEach-Object {{ \
-                       $_.FullName -replace [regex]::Escape($h),'~' \
-                     }} \
-                   }} elseif (Test-Path $p) {{ \"FILE\" }} \
-                   else {{ \"MISSING\" }} \
-                 }}",
-                files = expanded.join(","),
-                recurse = recurse_flag
-            )
-        }
+        ShellType::PowerShell => windows_listing_script(paths, recursive),
         ShellType::Sh => {
             let expanded: Vec<String> = paths.iter().map(|p| sh_quote_path(p)).collect();
             let depth_flag = if recursive { "" } else { " -maxdepth 1" };
@@ -433,26 +402,41 @@ pub(crate) fn build_dir_expand_cmd(paths: &[String], recursive: bool, shell: She
                 depth = depth_flag
             )
         }
-        ShellType::Cmd => {
-            let expanded: Vec<String> = paths
-                .iter()
-                .map(|p| ps_quote_path(&p.replace('/', "\\")))
-                .collect();
-            let recurse_flag = if recursive { " -Recurse" } else { "" };
-            ps_in_cmd(&format!(
-                "foreach ($p in @({files})) {{ \
-                   '---PATH:' + $p; \
-                   if (Test-Path $p -PathType Container) {{ \
-                     'DIR'; \
-                     Get-ChildItem $p -File{recurse} | ForEach-Object {{ $_.FullName }} \
-                   }} elseif (Test-Path $p) {{ 'FILE' }} \
-                   else {{ 'MISSING' }} \
-                 }}",
-                files = expanded.join(","),
-                recurse = recurse_flag
-            ))
-        }
+        ShellType::Cmd => ps_in_cmd(&windows_listing_script(paths, recursive)),
     }
+}
+
+/// Used by both Windows shells. Lists `~/a/b` like the sh branch, in UTF-8.
+/// Hidden files are listed; anything both hidden and system (`desktop.ini`,
+/// junctions such as `My Music`) is skipped (B94).
+fn windows_listing_script(paths: &[String], recursive: bool) -> String {
+    let files: Vec<String> = paths.iter().map(|p| ps_quote_path(p)).collect();
+    let descend = if recursive {
+        " elseif ($_.PSIsContainer) { Walk $_.FullName }"
+    } else {
+        ""
+    };
+    format!(
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
+         function Walk($d) {{ \
+           Get-ChildItem -Force -LiteralPath $d | ForEach-Object {{ \
+             if (($_.Attributes -band 6) -ne 6) {{ \
+               if (-not $_.PSIsContainer) {{ $_.FullName }}{descend} \
+             }} \
+           }} \
+         }}; \
+         foreach ($p in @({files})) {{ \
+           '---PATH:' + $p; \
+           if (Test-Path -LiteralPath $p -PathType Container) {{ \
+             'DIR'; \
+             Walk $p | ForEach-Object {{ \
+               $n=$_; if ($n.StartsWith($HOME + '\\')) {{ $n='~' + $n.Substring($HOME.Length) }}; $n.Replace('\\','/') \
+             }} \
+           }} elseif (Test-Path -LiteralPath $p) {{ 'FILE' }} \
+           else {{ 'MISSING' }} \
+         }}",
+        files = files.join(",")
+    )
 }
 
 pub(crate) fn parse_dir_expand_output(
@@ -638,6 +622,39 @@ mod tests {
         assert!(calls
             .iter()
             .all(|(_, cmd)| cmd.len() <= batch_cmd_budget(ShellType::Sh)));
+    }
+
+    /// B94: Windows paths are literal and hidden files are seen.
+    #[test]
+    fn windows_commands_use_literal_paths() {
+        let paths = vec!["~/a[1].txt".to_string()];
+        let metadata = build_batch_metadata_cmd(&paths, ShellType::PowerShell);
+        assert!(metadata.contains("Get-Item -Force -LiteralPath $f"));
+        assert!(metadata.contains("Get-FileHash -LiteralPath $f"));
+        let listing = build_dir_expand_cmd(&paths, true, ShellType::PowerShell);
+        assert!(listing.contains("Test-Path -LiteralPath $p"));
+        assert!(listing.contains("Get-ChildItem -Force -LiteralPath"));
+        assert!(!listing.contains("Test-Path $p"));
+    }
+
+    /// B94: cmd hosts run the same scripts, so they list the same `~/` paths.
+    #[test]
+    fn cmd_runs_the_powershell_scripts() {
+        let paths = vec!["~/d".to_string()];
+        for recursive in [false, true] {
+            assert_eq!(
+                build_dir_expand_cmd(&paths, recursive, ShellType::Cmd),
+                crate::host::quote::ps_in_cmd(&build_dir_expand_cmd(
+                    &paths,
+                    recursive,
+                    ShellType::PowerShell
+                ))
+            );
+        }
+        assert_eq!(
+            build_batch_metadata_cmd(&paths, ShellType::Cmd),
+            crate::host::quote::ps_in_cmd(&build_batch_metadata_cmd(&paths, ShellType::PowerShell))
+        );
     }
 
     /// B111: a cut listing or metadata reply fails instead of being parsed.

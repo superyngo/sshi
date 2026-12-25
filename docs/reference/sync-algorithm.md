@@ -80,23 +80,28 @@ Directory expansion queries remote files using `build_dir_expand_cmd`:
 
 - **Windows PowerShell (`PowerShell`)**:
   ```powershell
-  $h=$HOME;
-  foreach ($p in @(<files>)) {
-    $orig=$p -replace [regex]::Escape($h),'~';
-    "---PATH:$orig";
-    if (Test-Path $p -PathType Container) {
-      "DIR";
-      Get-ChildItem $p -File | ForEach-Object {
-        $_.FullName -replace [regex]::Escape($h),'~'
+  [Console]::OutputEncoding=[Text.Encoding]::UTF8;
+  function Walk($d) {
+    Get-ChildItem -Force -LiteralPath $d | ForEach-Object {
+      if (($_.Attributes -band 6) -ne 6) {   # not both hidden and system
+        if (-not $_.PSIsContainer) { $_.FullName }
       }
-    } elseif (Test-Path $p) { "FILE" }
-    else { "MISSING" }
+    }
+  };
+  foreach ($p in @(<files>)) {
+    '---PATH:' + $p;
+    if (Test-Path -LiteralPath $p -PathType Container) {
+      'DIR';
+      Walk $p | ForEach-Object { <home prefix -> ~, \ -> /> }
+    } elseif (Test-Path -LiteralPath $p) { 'FILE' }
+    else { 'MISSING' }
   }
   ```
-  *(Note: Appends `-Recurse` when recursive mode is enabled).*
+  *(Note: For recursive entries, `Walk` also descends into subfolders.)*
+  `-LiteralPath` keeps `[ ]` in names from acting as wildcards; `-Force` includes hidden files and folders. Items that are both hidden and system (`desktop.ini`, `Thumbs.db`, junctions such as `My Music`) are left out of listings; a file named directly is still synced. Listed paths use the same `~/a/b` form as `sh` hosts.
 
 - **Windows Cmd (`Cmd`)**:
-  Runs the PowerShell `Get-ChildItem -File` logic via `powershell -NoProfile -EncodedCommand <base64>` (`host::quote::ps_in_cmd`), so paths never pass through a cmd quoting layer.
+  Runs the PowerShell script above through `powershell -NoProfile -EncodedCommand <base64>` (`host::quote::ps_in_cmd`), so paths never pass through a cmd quoting layer. The metadata query does the same.
 
 ---
 

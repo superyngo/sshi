@@ -25,16 +25,16 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 | 4 | B92, B95, B97, B105, B118 | Connections and `ssh_config` (done 2026-12-24) | |
 | 5 | B96, B98 | Remote execution and transfer timeouts (done 2026-12-24) | |
 | 6 | B111, B113, B116 | Tests first, then performance and structure (done 2026-12-24) | |
-| 7 | B94, B110, B112, B123 | Windows and output parsing (B110, B112 done 2026-12-24) | A real Windows host |
+| 7 | B94, B110, B112, B123 | Windows and output parsing (B110, B112 done 2026-12-24; B94 done 2026-12-25) | A real Windows host |
 | 8 | B84, B117, B122 | Keyboard-interactive auth and small items (done 2026-12-25) | |
 
 ## Open
 
 | ID | Opened | Verified | Pri | Finding | Evidence | Effort | Acceptance |
 |---|---|---|---|---|---|---|---|
-| B94 | 2026-12-23 | 2026-12-23 | P1 | Windows sync: names with `[ ]` and hidden files read as missing and get overwritten; directory expansion returns `~\` paths SFTP cannot open | `src/commands/sync/collect.rs` `build_batch_metadata_cmd`, `build_dir_expand_cmd`, `parse_dir_expand_output`; the cmd branch of `build_dir_expand_cmd` returns absolute paths, which a second folder `sync` treats as extra files for every host (seen 2026-12-23 on a simulated cmd host) | M | On a real Windows host, a directory sync including `a[1].txt` and a hidden file works both ways |
 | B123 | 2026-12-24 | 2026-12-24 | P2 | The cmd metric probes call `wmic`, which newer Windows 11 builds no longer install by default, so those metrics cannot be collected there | `src/metrics/probes/cmd.rs` `command_for` | S | On a Windows host without `wmic`, a cmd host's `cpu_arch`, `memory`, `swap`, `disk`, `cpu_load` and `battery` are collected |
-| B126 | 2026-12-25 | 2026-12-25 | P2 | Suspected, not reproduced with `sshi`: on a Windows host with a non-UTF-8 code page, non-ASCII output and file names may be garbled. Seen with plain `ssh` against a zh-TW Windows 10 host (`ezpad`, OEM code page 950, PowerShell 5.1 as the default shell), whose error text came back as non-UTF-8 bytes | `src/host/session_pool.rs` decodes remote output with `String::from_utf8_lossy` | M | On that host, `sshi run` and `sshi sync` with non-ASCII output and file names show and keep them correctly, or the suspicion is shown to be false |
+| B126 | 2026-12-25 | 2026-12-25 | P2 | On a Windows host with a non-UTF-8 code page, `run` output and error text with non-ASCII characters are garbled (`abc-中文-測試` shows as `abc-����-����` on `ezpad`, code page 950). Command input arrives intact; `sync` listings were fixed with B94 | `src/host/session_pool.rs` decodes remote output with `String::from_utf8_lossy` | M | On that host, `run`, `exec` and `check` show non-ASCII output correctly |
+| B127 | 2026-12-25 | 2026-12-25 | P3 | `sync` over an existing Windows file drops its Hidden and System attributes, so a skipped `desktop.ini` synced by name then appears in folder listings (seen on `ezpad`) | `src/host/sftp.rs` uploads to a temp file and renames it over the target | S | The target keeps its attributes after being overwritten |
 
 ## Pending verification
 
@@ -44,6 +44,7 @@ Landed, but the check needs a platform or environment not available locally.
 |---|---|---|---|
 | Closing the Windows console window quits the TUI cleanly and restores the terminal (B12) | `67d823b` | Run `sshi` in Windows Terminal / conhost and click the window's close button; the next shell prompt is usable. The branch type-checks for `x86_64-pc-windows-msvc` (scratch crate); the full crate cannot be cross-checked here (C build scripts) | Register `SetConsoleCtrlHandler` directly via `windows-sys` |
 | `check` path sizes on a real Windows `cmd` host are measured through PowerShell (B110), and the parenthesised `ip_address` probe runs once | commits of B110 (2026-12-24) | `sshi check` against a real Windows `cmd` host with `[[check.path]]` entries and `ip_address` enabled. Only a simulated cmd host (path sizes) has run | Adjust the probe in `src/metrics/probes/cmd.rs` |
+| `sync` on a host whose default shell is `cmd` sees hidden and `[ ]` names and lists `~/` paths (B94) | commit "fix: Windows sync reads names literally and sees hidden files (B94)" | Folder `sync` against a real `cmd`-default host. On `ezpad` (PowerShell default) only the generated `cmd` commands were run directly | Adjust `windows_listing_script` / `remote_home_dir` |
 | 30 s SSH keepalive prevents idle drops | `e4a3ebe` | Run against a server with `ClientAliveInterval 10`, `ClientAliveCountMax 0` | Lower the interval |
 | WAL + `busy_timeout=5000` removes lock contention | `268cbc6` | CLI commands run while the TUI writes operation logs | Single-writer DB actor |
 | Windows path checks report real sizes (B40): cmd (since B110 through the PowerShell probe) and PowerShell empty dir reads 0 not `MISSING` | `144de58` | `sshi check` with `[[check.path]]` entries against a real Windows host as `cmd` and as `powershell`: an existing dir shows its size, an empty dir 0, a missing path missing. Only fixtures have run so far | Capture the real output into the `parse_path_size` fixtures and fix the parser |
@@ -72,6 +73,7 @@ Blocked on a person or third party. **Not counted as open.**
 
 | ID | Finding | Closed by |
 |---|---|---|
+| B94 | Windows `sync` misread `[ ]` and hidden files and listed `~\` paths | commit "fix: Windows sync reads names literally and sees hidden files (B94)" (2026-12-25) — two-way folder sync with a real Windows host (PowerShell) and a Linux peer |
 | B125 | TUI `sync` with no entry and no path reported every host ok | commit "fix(tui): refuse a sync with nothing selected (B125)" (2026-12-25) |
 | B124 | TUI ran a renamed or deleted `[[check]]` / `[[sync]]` selection: the entry was skipped, and a stale `sync` reported every host ok | commit "fix(tui): refuse a stale check or sync selection (B124)" (2026-12-25) |
 | B84 | No `keyboard-interactive` login | commit "feat: keyboard-interactive login (B84)" (2026-12-25) — checked against a Debian PAM sshd in CLI and TUI: password, key then password, visible one-time code |
