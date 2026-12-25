@@ -71,6 +71,7 @@ Blocked on a person or third party. **Not counted as open.**
 
 | ID | Finding | Closed by |
 |---|---|---|
+| B125 | TUI `sync` with no entry and no path reported every host ok | commit "fix(tui): refuse a sync with nothing selected (B125)" (2026-12-25) |
 | B124 | TUI ran a renamed or deleted `[[check]]` / `[[sync]]` selection: the entry was skipped, and a stale `sync` reported every host ok | commit "fix(tui): refuse a stale check or sync selection (B124)" (2026-12-25) |
 | B84 | No `keyboard-interactive` login | commit "feat: keyboard-interactive login (B84)" (2026-12-25) — checked against a Debian PAM sshd in CLI and TUI: password, key then password, visible one-time code |
 | B117 | Stale transport reference and popup text, hidden error causes, literal `~` state directory, unchecked host names, unlabelled UTC times | `5c7b6d2`..`f084f6f` — checked against local sshd and in the TUI |

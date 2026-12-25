@@ -50,6 +50,10 @@ impl App {
             _ => return None,
         };
         let names = comma_names(&field.value);
+        // A sync has no default entry, so it needs a name or a path (B125).
+        if kind == "sync" && names.is_empty() && self.operate.sync_adhoc_files.is_empty() {
+            return Some("Nothing to sync. Pick entries or add a path.".to_string());
+        }
         crate::commands::ensure_names_exist(kind, &available, &names)
             .err()
             .map(|e| format!("{e:#}. Press Enter on Entries to pick again."))

@@ -3966,6 +3966,26 @@ mod navbar_focus_tests {
         }
     }
 
+    /// B125: a sync with no entry and no path is refused instead of reporting
+    /// every host ok.
+    #[test]
+    fn sync_with_nothing_selected_is_refused() {
+        let mut app = minimal_app();
+        app.operate.operation = OperationKind::Sync;
+        app.request_execute();
+        assert_eq!(
+            app.error.as_deref(),
+            Some("Nothing to sync. Pick entries or add a path.")
+        );
+        assert!(app.run_confirm.is_none());
+
+        app.operate.sync_adhoc_files.push("~/a".into());
+        app.error = None;
+        app.request_execute();
+        assert_eq!(app.error, None);
+        assert!(app.run_confirm.is_some());
+    }
+
     /// B90: a file changed outside the TUI is not overwritten; `R` takes it,
     /// and a typo found on reload keeps saves refused.
     #[test]
