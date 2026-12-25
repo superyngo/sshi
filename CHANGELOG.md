@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-24
 
+- docs: backlog gains B126 (possible garbled non-ASCII output from Windows hosts)
 - fix(tui): a `sync` with no entry and no path says there is nothing to sync instead of reporting every host ok (B125)
 - fix(tui): `check` and `sync` refuse a picked entry name that was renamed or deleted, as the CLI does, instead of skipping it and reporting success (B124)
 - chore: move the `cli.rs` test module to the end of the file (clippy `items_after_test_module` on Rust 1.101)
