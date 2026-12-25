@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-24
 
+- chore: move the `cli.rs` test module to the end of the file (clippy `items_after_test_module` on Rust 1.101)
+- fix: log times in `log`, the View tab and log reports are labelled `UTC` (B117)
+- fix(tui): an empty or duplicate host name is refused, as for check and sync names (B117)
+- fix: `~` in `[settings].state_dir` expands to the home directory instead of creating a folder named `~`; a database already created there is not moved (B117)
+- fix: errors from `check`, `run`, `exec`, `cp`, `sync`, `init` and the TUI show the underlying cause (e.g. "Permission denied"), not just the outermost message (B117)
+- fix(tui): the Info and Help popups match the keys (`D` for dry-run, `i` cycles sections, `a` adds in name pickers) and no longer call the Config tab read-only (B117)
+- docs: the SSH transport reference no longer says hashed `known_hosts` entries are not matched or that `--sudo` elevates on Windows (B117)
+- fix(tui): a `check` that matches no `[[check]]` entry says so instead of showing "0 hosts" (B122)
 - fix: `sync` no longer copies leftover upload temp files, keeps outer spaces in file names, and reports names containing a newline instead of splitting them (B112)
 - fix: metrics that could not be read are reported as failed, not collected (B110): `sh` probes run in the C locale; `df` exiting 1 no longer lists disks twice; `check` paths sharing a label keep their own sizes; `cmd` probes after `ip_address` no longer repeat; `cmd` path sizes are measured with PowerShell instead of the localized `dir`
 - refactor: the results popup, View data and operation launching moved out of `app.rs` into `src/tui/app/` (B116)

@@ -73,7 +73,7 @@ pub(crate) async fn distribute_pooled(
             Ok(()) => {
                 succeeded.push(target_name.clone());
             }
-            Err(e) => failed.push((target_name, e.to_string())),
+            Err(e) => failed.push((target_name, format!("{e:#}"))),
         }
     }
 

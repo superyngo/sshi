@@ -746,9 +746,7 @@ pub fn render_log_result(data: &ViewRenderData, area: Rect, frame: &mut Frame) {
 
     let mut lines: Vec<Line> = Vec::new();
     for r in rows {
-        let time = chrono::DateTime::from_timestamp(r.ts, 0)
-            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
-            .unwrap_or_else(|| r.ts.to_string());
+        let time = crate::util::format_utc(r.ts);
 
         let duration = r
             .duration_ms

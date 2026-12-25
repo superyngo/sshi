@@ -798,12 +798,12 @@ async fn distribute_batch(
                     tracing::warn!(host = %decision.source_host, error = %e, "download from source failed");
                 }
                 let all_failed: Vec<(String, String)> =
-                    std::iter::once((decision.source_host.clone(), e.to_string()))
+                    std::iter::once((decision.source_host.clone(), format!("{e:#}")))
                         .chain(
                             decision
                                 .target_hosts
                                 .iter()
-                                .map(|t| (t.clone(), format!("source download failed: {}", e))),
+                                .map(|t| (t.clone(), format!("source download failed: {:#}", e))),
                         )
                         .collect();
                 summary.complete_file(&decision.path, &decision.synced_hosts, &[], &all_failed);

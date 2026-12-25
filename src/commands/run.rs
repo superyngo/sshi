@@ -99,7 +99,7 @@ pub(crate) async fn run_on(
                 // Windows hosts: refused up front rather than reporting a
                 // success whose elevated exit status was never seen (B31).
                 Err(e) => {
-                    let detail = format!("error — {e}");
+                    let detail = format!("error — {e:#}");
                     if let Some(p) = progress {
                         p.host_completed(&host.name, HostStatus::Error, &detail, 0);
                     }
@@ -111,7 +111,7 @@ pub(crate) async fn run_on(
                         command,
                         HostStatus::Error,
                         0,
-                        Some(&e.to_string()),
+                        Some(&format!("{e:#}")),
                         None,
                     )
                     .await;
@@ -121,7 +121,7 @@ pub(crate) async fn run_on(
                         duration_ms: None,
                         detail,
                         stdout: String::new(),
-                        stderr: e.to_string(),
+                        stderr: format!("{e:#}"),
                     });
                     continue;
                 }
@@ -207,7 +207,7 @@ pub(crate) async fn run_on(
                     .downcast_ref::<Interrupted>()
                     .map(|i| (i.stdout.clone(), i.stderr.clone()))
                     .unwrap_or_default();
-                let mut detail = format!("error ({:.1}s) — {}", elapsed.as_secs_f64(), e);
+                let mut detail = format!("error ({:.1}s) — {e:#}", elapsed.as_secs_f64());
                 let preview = stdout.lines().next().filter(|l| !l.trim().is_empty());
                 if let Some(line) = preview {
                     detail = format!("{detail} — {line}");
@@ -215,7 +215,7 @@ pub(crate) async fn run_on(
                 if !stderr.is_empty() && !stderr.ends_with('\n') {
                     stderr.push('\n');
                 }
-                stderr.push_str(&e.to_string());
+                stderr.push_str(&format!("{e:#}"));
                 if let Some(p) = progress {
                     p.host_completed(&host.name, HostStatus::Error, &detail, ms);
                 }
@@ -227,7 +227,7 @@ pub(crate) async fn run_on(
                     command,
                     HostStatus::Error,
                     elapsed.as_millis() as i64,
-                    Some(&e.to_string()),
+                    Some(&format!("{e:#}")),
                     preview.map(str::trim_end),
                 )
                 .await;
@@ -273,7 +273,7 @@ pub async fn run(
                 Some(Ok(wrapped)) => {
                     printer::print_host_line(&host.name, "ok", &format!("would execute: {wrapped}"))
                 }
-                Some(Err(e)) => printer::print_host_line(&host.name, "error", &e.to_string()),
+                Some(Err(e)) => printer::print_host_line(&host.name, "error", &format!("{e:#}")),
             }
         }
         return Ok(HostOutcome::default());

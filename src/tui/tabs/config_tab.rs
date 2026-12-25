@@ -820,13 +820,29 @@ impl ConfigTabState {
         true
     }
 
-    /// Validate an inline edit of a `[[check]]`/`[[sync]]` `name` field: reject
+    /// Validate an inline edit of a `[[host]]`/`[[check]]`/`[[sync]]` `name` field: reject
     /// empty or duplicate names. Returns `None` for any other field. Mirrors
     /// [`validate_entry_name`] for the inline-edit path.
     fn validate_inline_name(&self, new_value: &str, config: &AppConfig) -> Option<String> {
         let item = self.items.get(self.sidebar_vp.selected)?.clone();
         let idx = self.editing_field_index;
         let (kind_label, others): (&str, Vec<&str>) = match item {
+            SidebarItem::Host(i) => {
+                let key = host_fields(config.host.get(i)?).get(idx)?.key.clone();
+                if key != "name" {
+                    return None;
+                }
+                (
+                    "[[host]]",
+                    config
+                        .host
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != i)
+                        .map(|(_, h)| h.name.as_str())
+                        .collect(),
+                )
+            }
             SidebarItem::Check(i) => {
                 let key = check_fields(config.check.get(i)?).get(idx)?.key.clone();
                 if key != "name" {
@@ -2529,6 +2545,33 @@ mod tests {
         assert!(state.validate_inline_name("a", &config).is_some());
         assert!(state.validate_inline_name("b", &config).is_none()); // own name
         assert!(state.validate_inline_name("c", &config).is_none()); // unique
+    }
+
+    #[test]
+    fn inline_name_validation_covers_hosts() {
+        let mut config = AppConfig::default();
+        config.host = ["a", "b"]
+            .map(|n| {
+                std::sync::Arc::new(crate::config::schema::HostEntry {
+                    name: n.to_string(),
+                    ssh_host: n.to_string(),
+                    shell: crate::config::schema::ShellType::Sh,
+                    groups: vec![],
+                    proxy_jump: None,
+                })
+            })
+            .to_vec();
+        let mut state = ConfigTabState::new(&config, None);
+        state.sidebar_vp.selected = state
+            .items
+            .iter()
+            .position(|it| matches!(it, SidebarItem::Host(1)))
+            .unwrap();
+        state.editing_field_index = 0; // the "name" field
+
+        assert!(state.validate_inline_name("", &config).is_some());
+        assert!(state.validate_inline_name("a", &config).is_some());
+        assert!(state.validate_inline_name("b", &config).is_none()); // own name
     }
 
     #[test]

@@ -223,7 +223,7 @@ pub(crate) async fn check_on(
                 });
             }
             Err(e) => {
-                let detail = e.to_string();
+                let detail = format!("{e:#}");
                 if let Some(p) = progress {
                     p.host_completed(&host.name, HostStatus::Error, &detail, ms);
                 }

@@ -49,7 +49,7 @@ Server public key verification is implemented in `SshHandler::check_server_key` 
 - **Unknown Key**: If the key is not present in `known_hosts` (`Ok(false)`), connection bails: `Unknown host key for <host>:<port> — run sshi init to accept the key first`.
 - **Certificates**: `check_server_key` receives a `PublicKeyOrCertificate`; a host that presents an SSH certificate is refused (`certificate host keys are not supported`).
 - **Key Mismatch / MITM Protection**: If the key differs from the stored record (`Err(russh::keys::Error::KeyChanged { line })`), connection bails with a high-visibility warning: `HOST KEY MISMATCH for <host>:<port> at line <line> — possible man-in-the-middle attack`.
-- **Unhashed Entries Requirement**: `russh` matches host keys by plain string comparison (`host` or `[host]:port`). Hashed entries (`|1|...`) produced by `ssh-keyscan -H` are not matched; `sshi init` writes unhashed entries specifically to maintain compatibility with `russh`.
+- **Hashed Entries**: `russh` matches plain `host` / `[host]:port` tokens and hashed (`|1|...`) entries (HMAC-SHA1), so a `known_hosts` written by OpenSSH with `HashKnownHosts` works. `sshi init` itself appends unhashed entries.
 
 ### Command Execution (`exec_on_handle`)
 
@@ -218,7 +218,7 @@ Remote shell detection (`src/host/shell.rs::detect_russh`) executes probe comman
 3. **POSIX Sh**: Runs `echo ok`. If exit status is successful, returns `ShellType::Sh`.
 4. **Fallback**: If all command attempts return errors, bails. If commands succeed without matching specific markers, defaults to `ShellType::Sh`.
 
-The detected `ShellType` controls temporary directory paths (`temp_dir`: `/tmp`, `$env:TEMP`, `%TEMP%`) and privilege elevation wrapping (`sudo_wrap`: `sudo <cmd>`, or `sudo sh -c '<cmd>'` when the line holds several commands, `Start-Process powershell -ArgumentList '-NoProfile','-EncodedCommand','<base64>' -Verb RunAs`, `runas /user:Administrator "<cmd>"`).
+The detected `ShellType` controls temporary directory paths (`temp_dir`: `/tmp`, `$env:TEMP`, `%TEMP%`) and privilege elevation wrapping (`sudo_wrap`: `sudo <cmd>`, or `sudo sh -c '<cmd>'` when the line holds several commands, on `sh` hosts only; PowerShell and cmd hosts are refused, because Windows elevation cannot report the command's exit status or output).
 
 ## Remote Quoting
 
@@ -229,7 +229,7 @@ Every value interpolated into a remote command string — sync paths, `[[check]]
 | `quote_arg` (literal) | `'…'`, `'` → `'\''` | `'…'`, each `'` `‘` `’` `‚` `‛` doubled (PowerShell reads all five as single quotes) | `"…"`; refuses `"` `%` `!` CR LF |
 | `quote_path` (leading `~`/`~/` → home) | `"$HOME"/'rest'` | `($HOME + '\rest')` | `"%USERPROFILE%\rest"` |
 
-- PowerShell run from a cmd.exe host (sync Cmd branches, `check` path sizes) and elevated PowerShell (`sudo_wrap`) use `-EncodedCommand` with base64 UTF-16LE (`ps_in_cmd`, `encode_ps`), so the script never passes through a second quoting layer.
+- PowerShell run from a cmd.exe host (sync Cmd branches, `check` path sizes) uses `-EncodedCommand` with base64 UTF-16LE (`ps_in_cmd`, `encode_ps`), so the script never passes through a second quoting layer.
 - A value cmd.exe cannot quote safely fails that operation with `… cannot be passed safely to a cmd.exe host` instead of running.
 - Parity tests (`host::quote::tests`) loop every `ShellType` over values containing spaces, quotes (typographic ones too), `$(...)`, backticks, `;`, `&`, `%`; generated sh commands run in a real `sh` and must not execute the payload.
 
