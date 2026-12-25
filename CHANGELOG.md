@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-25
 
+- fix: `sync` and `cp` can overwrite read-only files on Windows hosts, which stay read-only (B130)
 - fix: `exec` on PowerShell hosts reports the script's own exit code instead of 1 (B129)
 - fix: `sync` over a Windows file keeps its Hidden and System attributes (B127)
 - fix: non-ASCII output from PowerShell hosts is no longer garbled in `run`, `exec` and `check`; programs started there may now print messages in English (B126)

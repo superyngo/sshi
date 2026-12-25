@@ -267,3 +267,7 @@ Cmd hosts are not prefixed.
 ## Exit Codes on PowerShell Hosts
 
 `exec` ends its command with `; exit $LASTEXITCODE`, so the script's own code is reported. `run` passes the command through unchanged: as with plain `ssh`, the default PowerShell reports a failing native program as exit 1. End the command with `; exit $LASTEXITCODE` to get the program's code.
+
+## Read-only Files on Windows Hosts
+
+Windows refuses to rename over a read-only file, so `sync` and `cp` clear the flag, upload, and set it again, also when the upload fails. A connection lost in between leaves the file writable.
