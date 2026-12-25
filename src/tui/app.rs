@@ -2657,13 +2657,16 @@ impl App {
 
     fn render_auth_popup(&mut self, area: Rect, frame: &mut ratatui::Frame) {
         use ratatui::style::Color;
-        let popup_area = super::components::popup::content_rect(58, 6, area);
-        frame.render_widget(Clear, popup_area);
-
         let popup = match &self.popup.auth {
             Some(p) => p,
             None => return,
         };
+        // Server prompts may carry instructions above the question.
+        let prompt_lines = wrap_text_to_lines(&popup.prompt, 58);
+        let prompt_height = prompt_lines.len().min(usize::from(u16::MAX)) as u16;
+        let rows = usize::from(prompt_height.max(2)) + 4;
+        let popup_area = super::components::popup::content_rect(58, rows, area);
+        frame.render_widget(Clear, popup_area);
 
         let block = Block::default()
             .borders(Borders::ALL)
@@ -2675,21 +2678,27 @@ impl App {
         let chunks = ratatui::layout::Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(2),
+                Constraint::Length(inner.height.saturating_sub(4).max(1)),
                 Constraint::Length(3),
                 Constraint::Min(0),
             ])
             .split(inner);
 
-        let prompt_text = Paragraph::new(popup.prompt.as_str())
+        // Keep the last lines, where the question is, when they do not all fit.
+        let hidden = prompt_height.saturating_sub(chunks[0].height);
+        let prompt_text = Paragraph::new(prompt_lines)
             .style(Style::default().fg(self.theme.inactive))
-            .wrap(Wrap { trim: true });
+            .scroll((hidden, 0));
         frame.render_widget(prompt_text, chunks[0]);
 
-        // Render masked input (show '*' for each character).
-        let masked: String = "*".repeat(popup.input.value.chars().count());
-        let masked_field = InputField::new(&masked);
-        masked_field.render(frame, chunks[1], "Credential", true);
+        // Show '*' for each character unless the server allows echo.
+        let shown = if popup.echo {
+            popup.input.value.clone()
+        } else {
+            "*".repeat(popup.input.value.chars().count())
+        };
+        let field = InputField::new(&shown);
+        field.render(frame, chunks[1], "Credential", true);
 
         let hint = Paragraph::new(Span::styled(
             "Enter to confirm · Esc to cancel",
@@ -4448,6 +4457,34 @@ mod navbar_focus_tests {
             app.write_state();
             assert!(app.state_file_path.exists());
         });
+    }
+
+    /// B84: the auth popup grows to show server instructions above the prompt,
+    /// and shows the answer only when the server allows echo.
+    #[test]
+    fn auth_popup_fits_instructions_and_honours_echo() {
+        for echo in [true, false] {
+            let mut app = minimal_app();
+            let (responder, _rx) = tokio::sync::oneshot::channel();
+            app.popup.push_auth(SshAuthRequest {
+                prompt: "Line one\nLine two\nLine three\nu@h Code:".into(),
+                echo,
+                responder,
+            });
+            app.popup.auth.as_mut().unwrap().input.value = "1234".into();
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            t.draw(|f| app.render(f.area(), f)).unwrap();
+            let screen: String = t
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(screen.contains("Line one") && screen.contains("u@h Code:"));
+            assert_eq!(screen.contains("1234"), echo);
+            assert_eq!(screen.contains("****"), !echo);
+        }
     }
 
     /// B50: the results popup is built once when the report arrives.

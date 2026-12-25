@@ -2,7 +2,11 @@
 
 **Status:** Accepted  
 **Date:** 2026-05-06  
-**Relates to:** §18.1, §19 Phase 7 item 8 of `docs/spec/2026-05-06-tui-reconstruct.md`
+**Relates to:** §18.1, §19 Phase 7 item 8 of `docs/spec/2026-05-06-tui-reconstruct.md`  
+**Amended:** 2026-12-25 (B84). `russh`'s client has no `keyboard_interactive_request` handler callback.
+Keyboard-interactive is driven from `authenticate()` with `Handle::authenticate_keyboard_interactive_start` /
+`_respond`, like the other prompts; `session_pool.rs` needs no change. The callback wording below is
+superseded. Current behaviour: [ssh-transport.md](../reference/ssh-transport.md#authentication-order).
 
 ---
 

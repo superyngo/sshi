@@ -56,20 +56,23 @@ impl ViewFocus {
     }
 }
 
-/// State for the masked SSH auth credential popup.
+/// State for the SSH auth credential popup, masked unless the server allows echo.
 pub struct AuthPopup {
     pub prompt: String,
     pub input: InputField,
+    pub echo: bool,
     pub responder: Option<tokio::sync::oneshot::Sender<String>>,
 }
 
 impl AuthPopup {
     pub fn new(req: SshAuthRequest) -> Self {
+        // Secret even when echoed: keeps the answer out of the shared kill ring.
         let mut input = InputField::new_secret();
         input.activate();
         Self {
             prompt: req.prompt,
             input,
+            echo: req.echo,
             responder: Some(req.responder),
         }
     }
@@ -274,6 +277,7 @@ mod auth_queue_tests {
         let (responder, rx) = tokio::sync::oneshot::channel();
         (
             SshAuthRequest {
+                echo: false,
                 prompt: p.into(),
                 responder,
             },

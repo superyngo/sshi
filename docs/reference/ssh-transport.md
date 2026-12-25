@@ -11,7 +11,7 @@ The transport stack is structured across five primary modules and testing abstra
 3. **`SshPool` (`src/host/pool.rs`)**: High-level orchestrator wrapping a `SessionPool`, `ConcurrencyLimiter`, and `SyncProgress` for subcommand execution.
 4. **`ConcurrencyLimiter` (`src/host/concurrency.rs`)**: Two-tier semaphore enforcing global and per-host concurrency limits without head-of-line blocking.
 5. **`SftpSession` (`src/host/sftp.rs`)**: Streaming file upload and download operations built on `russh-sftp`.
-6. **Authentication & TUI Bridge (`src/host/auth.rs`)**: Multi-step credential resolution chain supporting unencrypted keys, encrypted keys with passphrase caching, and password fallback across CLI and TUI surfaces.
+6. **Authentication & TUI Bridge (`src/host/auth.rs`)**: Multi-step credential resolution chain supporting unencrypted keys, encrypted keys with passphrase caching, `keyboard-interactive` and password fallback across CLI and TUI surfaces.
 
 ---
 
@@ -186,23 +186,26 @@ For each connection, credentials are evaluated in the following sequence:
    - If the key's passphrase is cached it is reused; otherwise the user is prompted **while the lock is held**, so hosts sharing a key are asked once and other hosts wait for that answer.
    - Only a passphrase that actually decrypts the key (`load_secret_key(path, Some(pp))`) is cached; a wrong one is not reused, so the next host needing the key asks again. An empty answer skips the key.
    - The unlocked key is then offered with `handle.authenticate_publickey`.
-4. **Password Fallback**: If all identity files fail and `IdentitiesOnly` is not enabled in SSH config (`!identities_only`), prompts the user with `<user>@<host> password: ` (also under the shared lock, so prompts never overlap; passwords are not cached) and calls `handle.authenticate_password`. The server is first asked (`none` request) which methods it accepts; without `password` there is no prompt.
+4. **Keyboard-interactive** (`auth::try_keyboard_interactive`): when the server lists the method, each prompt it sends is shown as `<user>@<host> <prompt>`, with the server's name and instructions above the first one. The answer is visible only if the server marks the prompt as echo. Server text has control characters escaped and each line is cut to 200 characters; one exchange is limited to 8 rounds of at most 8 prompts. The shared prompt lock is held from the first prompt to the end of the exchange.
+5. **Password Fallback**: prompts with `<user>@<host> password: ` (under the shared lock; passwords are not cached) and calls `handle.authenticate_password`. The server is first asked (`none` request) which methods it accepts; without `password` there is no prompt.
+
+Steps 4 and 5 are skipped under `IdentitiesOnly`, except as a **second factor**: after a partial success (for example `AuthenticationMethods publickey,keyboard-interactive`) the server's remaining methods are followed, and keys are only tried while `publickey` is still listed. Not supported: a server that requires a public key *after* an interactive method.
 
 If all available methods are exhausted without success, authentication fails with `All authentication methods exhausted for user '<user>'`.
 
 ### Credential Memory Security (`SecretString`)
 
-Passphrases and passwords are stored in `SecretString` (`src/host/auth.rs`), which implements `zeroize::Zeroize` on `Drop`. When dropped, the underlying buffer memory is zeroed out. Its `Debug` output is redacted (`SecretString(***)`).
+Passphrases, passwords and interactive answers are stored in `SecretString` (`src/host/auth.rs`), which implements `zeroize::Zeroize` on `Drop`. When dropped, the underlying buffer memory is zeroed out. Its `Debug` output is redacted (`SecretString(***)`).
 
 ### TUI Auth Bridge
 
 Interactive prompts (`prompt_credential`) support two operating modes:
 
-- **CLI Path (`auth_sender: None`)**: Prompts directly on the terminal via `rpassword::prompt_password`, run in `spawn_blocking` so the TTY read never blocks an async worker.
+- **CLI Path (`auth_sender: None`)**: Prompts directly on the terminal (`rpassword::prompt_password`, or a visible read from `/dev/tty` when the server allows echo), run in `spawn_blocking` so the TTY read never blocks an async worker.
 - **TUI Bridge Path (`auth_sender: Some(&SshAuthSender)`)**: Non-blocking asynchronous bridge connecting the background SSH task to the TUI event loop:
   1. Spawns a `tokio::sync::oneshot::channel::<String>()`.
-  2. Sends `SshAuthRequest { prompt, responder: tx }` over an unbounded `mpsc` channel to the TUI main loop.
-  3. The TUI displays a modal input popup with masked text entry. A request that arrives while a popup is open is queued (`PopupState::push_auth`) and shown when the current one is submitted or cancelled (`PopupState::next_auth`); it never replaces the open popup.
+  2. Sends `SshAuthRequest { prompt, echo, responder: tx }` over an unbounded `mpsc` channel to the TUI main loop.
+  3. The TUI displays a modal input popup, masked unless `echo` is set. A request that arrives while a popup is open is queued (`PopupState::push_auth`) and shown when the current one is submitted or cancelled (`PopupState::next_auth`); it never replaces the open popup.
   4. On Enter, the TUI moves (not copies) the entered credential string across the oneshot channel to unblock the SSH authentication task. If the user cancels (Escape), the responder is dropped, surfacing an error to the auth task.
   5. An unanswered popup fails that host after `AUTH_POPUP_TIMEOUT` (120 s) with `credential prompt timed out after 120s` (`await_credential`), releasing the shared prompt lock. Debug builds accept `SSHI_AUTH_PROMPT_TIMEOUT_SECS` to shorten it for tests. When the auth task stops waiting (timeout or operation cancelled), the TUI drops that popup and any such queued request (`PopupState::prune_stale_auth`) before the next draw. The CLI terminal prompt has no timeout, like `ssh`.
   6. Architecture and lifecycle decisions are documented in [ADR 0001: SSH Auth TUI Popup](../adr/0001-ssh-auth-tui-popup.md).
@@ -243,7 +246,7 @@ Every value interpolated into a remote command string — sync paths, `[[check]]
 |---|---|---|---|
 | **Session & Connection Multiplexing** | Pure-Rust (`russh`) | `src/host/session_pool.rs` | TCP connect, session caching, keepalive, and ProxyJump tunnel stream |
 | **Server Host Key Verification** | Pure-Rust (`russh::keys`) | `src/host/session_pool.rs` | `known_hosts` checking and MITM mismatch detection |
-| **Authentication Chain** | Pure-Rust (`russh`, `russh::keys`) | `src/host/auth.rs` | ssh-agent, public key, passphrase caching, and password fallback |
+| **Authentication Chain** | Pure-Rust (`russh`, `russh::keys`) | `src/host/auth.rs` | ssh-agent, public key, passphrase caching, keyboard-interactive and password fallback |
 | **Command Execution (`check`, `run`, `exec`)** | Pure-Rust (`russh`) | `src/host/session_pool.rs` | Channel session open, command exec, stdout/stderr/exit code capture |
 | **File Transfer (`sync`, `cp`)** | Pure-Rust (`russh-sftp`) | `src/host/sftp.rs` | SFTP subsystem session, directory creation, streaming file I/O |
 | **Shell Detection** | Pure-Rust (`russh`) | `src/host/shell.rs` | Remote probe execution via session channel |
