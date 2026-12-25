@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-25
 
+- fix: `sync` over a Windows file keeps its Hidden and System attributes (B127)
 - fix: non-ASCII output from PowerShell hosts is no longer garbled in `run`, `exec` and `check`; programs started there may now print messages in English (B126)
 - fix: Windows `sync` reads names with `[ ]` literally, sees hidden files (skipping ones that are also system files), lists folder contents as `~/a/b` and keeps non-ASCII names intact (B94)
 

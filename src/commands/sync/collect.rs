@@ -292,7 +292,7 @@ fn windows_metadata_script(paths: &[String]) -> String {
          '---FILE:' + $f; \
          $i=Get-Item -Force -LiteralPath $f -ErrorAction SilentlyContinue; \
          if ($i) {{ \
-           [int64](($i.LastWriteTimeUtc-[datetime]'1970-01-01').TotalSeconds), $i.Length -join ' '; \
+           [int64](($i.LastWriteTimeUtc-[datetime]'1970-01-01').TotalSeconds), $i.Length, ([int]$i.Attributes -band 6) -join ' '; \
            $h=Get-FileHash -LiteralPath $f -Algorithm SHA256 -ErrorAction SilentlyContinue; if ($h) {{ $h.Hash.ToLower() }} else {{ 'NOHASH' }} \
          }} else {{ 'MISSING' }} \
          }}",
@@ -347,6 +347,8 @@ pub(crate) fn parse_batch_metadata_output(
         let stat_parts: Vec<&str> = data_line.split_whitespace().collect();
         let mtime: i64 = stat_parts.first().and_then(|s| s.parse().ok()).unwrap_or(0);
 
+        let attrs: u32 = stat_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+
         let hash = if lines.len() > 2 {
             let hash_line = lines[2].trim();
             if hash_line == "NOHASH" {
@@ -369,6 +371,7 @@ pub(crate) fn parse_batch_metadata_output(
                     host: host_name.to_string(),
                     mtime,
                     hash,
+                    attrs,
                 }),
                 is_missing: false,
             },

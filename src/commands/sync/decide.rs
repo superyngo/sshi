@@ -115,6 +115,7 @@ pub(crate) fn make_decisions(
                 target_hosts: targets,
                 synced_hosts,
                 reason,
+                keep_attrs: Vec::new(),
             }]
         }
         ConflictStrategy::Skip => {
@@ -137,6 +138,7 @@ pub(crate) fn make_decisions(
                     target_hosts: missing_hosts.to_vec(),
                     synced_hosts,
                     reason: format!("push to {} missing host(s)", missing_hosts.len()),
+                    keep_attrs: Vec::new(),
                 }];
             }
 
@@ -199,6 +201,7 @@ pub(crate) fn make_decisions_fixed_source(
             target_hosts: targets,
             synced_hosts,
             reason,
+            keep_attrs: Vec::new(),
         }],
         None,
     ))

@@ -653,7 +653,14 @@ async fn decide_batch(
             }
             summary.file_in_sync(&hosts_list);
         } else {
-            all_decisions.extend(decisions);
+            all_decisions.extend(decisions.into_iter().map(|mut d| {
+                d.keep_attrs = scoped_found
+                    .iter()
+                    .filter(|f| f.attrs != 0 && d.target_hosts.contains(&f.host))
+                    .map(|f| (f.host.clone(), f.attrs))
+                    .collect();
+                d
+            }));
         }
     }
 

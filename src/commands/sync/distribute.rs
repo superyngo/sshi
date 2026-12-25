@@ -4,9 +4,11 @@ use std::sync::Arc;
 use crate::host::sftp::UploadAttrs;
 use anyhow::{Context as _, Result};
 
-use crate::config::schema::HostEntry;
+use crate::config::schema::{HostEntry, ShellType};
 use crate::host::concurrency::ConcurrencyLimiter;
+use crate::host::quote::{ps_in_cmd, quote_path};
 use crate::host::session_pool::SessionPool;
+use crate::host::shell::utf8_output;
 
 use super::types::SyncDecision;
 
@@ -50,6 +52,11 @@ pub(crate) async fn distribute_pooled(
         let target = Arc::clone(target);
         let local_temp = local_temp.clone();
         let remote_path = decision.path.clone();
+        let keep = decision
+            .keep_attrs
+            .iter()
+            .find(|(h, _)| h == target_name)
+            .map(|&(_, bits)| bits);
         let target_name = target_name.clone();
         let sessions = Arc::clone(sessions);
 
@@ -61,6 +68,12 @@ pub(crate) async fn distribute_pooled(
             let result = sessions
                 .upload(&target, &local_temp, &remote_path, attrs, timeout)
                 .await;
+            let result = match (result, keep) {
+                (Ok(()), Some(bits)) => {
+                    restore_attrs(&sessions, &target, &remote_path, bits, timeout).await
+                }
+                (result, _) => result,
+            };
             (target_name, result)
         });
     }
@@ -78,6 +91,33 @@ pub(crate) async fn distribute_pooled(
     }
 
     Ok((succeeded, failed))
+}
+
+/// B127: an upload replaces the file, so a Windows target loses its Hidden and
+/// System bits; SFTP cannot carry them.
+async fn restore_attrs(
+    sessions: &Arc<dyn SessionPool>,
+    host: &HostEntry,
+    path: &str,
+    bits: u32,
+    timeout: u64,
+) -> Result<()> {
+    let script = format!(
+        "$i=Get-Item -Force -LiteralPath {} -ErrorAction Stop; \
+         $i.Attributes = $i.Attributes -bor {bits}",
+        quote_path(ShellType::PowerShell, path)?
+    );
+    let cmd = match host.shell {
+        ShellType::Cmd => ps_in_cmd(&script),
+        shell => utf8_output(shell, &script),
+    };
+    let failed = "uploaded, but could not restore the Hidden/System attributes";
+    let output = sessions
+        .exec(&host.ssh_host, &cmd, timeout)
+        .await
+        .context(failed)?;
+    anyhow::ensure!(output.success, "{failed}: {}", output.stderr.trim());
+    Ok(())
 }
 
 /// Which hosts got a file and which failed, or why its source gave none.
@@ -180,6 +220,39 @@ mod tests {
 
     /// B86, B87: every copy gets the source's time and mode, and the entry's.
     #[tokio::test]
+    async fn overwritten_targets_get_their_hidden_bits_back() {
+        let names = vec!["src".to_string(), "a".to_string(), "b".to_string()];
+        let done = crate::host::session_pool::RemoteOutput {
+            success: true,
+            exit_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            truncated: false,
+        };
+        let mock = Arc::new(MockSessionPool::new(names.clone()).with_exec("a", "Get-Item", done));
+        let pool: Arc<dyn SessionPool> = mock.clone();
+        let mut hosts = vec![make_host("src"), make_host("a"), make_host("b")];
+        Arc::make_mut(&mut hosts[1]).shell = ShellType::PowerShell;
+        let decision = SyncDecision {
+            path: "~/desktop.ini".to_string(),
+            source_host: "src".to_string(),
+            target_hosts: vec!["a".to_string(), "b".to_string()],
+            synced_hosts: vec![],
+            reason: "test".to_string(),
+            keep_attrs: vec![("a".to_string(), 6)],
+        };
+        let limiter = ConcurrencyLimiter::new(4, 4, &names);
+        let (ok, _) = distribute_pooled(&hosts, &decision, 5, &limiter, &pool, None)
+            .await
+            .unwrap();
+        assert_eq!(ok.len(), 2);
+        let calls = mock.exec_calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].0, "a");
+        assert!(calls[0].1.ends_with("$i.Attributes -bor 6"), "{calls:?}");
+    }
+
+    #[tokio::test]
     async fn uploads_carry_the_source_and_entry_attributes() {
         let hosts = vec![make_host("src"), make_host("h1")];
         let names = vec!["src".to_string(), "h1".to_string()];
@@ -195,6 +268,7 @@ mod tests {
             target_hosts: vec!["h1".to_string()],
             synced_hosts: vec![],
             reason: "test".to_string(),
+            keep_attrs: Vec::new(),
         };
 
         distribute_pooled(&hosts, &decision, 5, &limiter, &pool, Some(0o600))
@@ -230,6 +304,7 @@ mod tests {
             target_hosts: vec!["h2".to_string()],
             synced_hosts: vec![],
             reason: "test".to_string(),
+            keep_attrs: Vec::new(),
         };
 
         let result = distribute_pooled(&hosts, &decision, 5, &limiter, &pool, None).await;
@@ -252,6 +327,7 @@ mod tests {
             target_hosts: vec!["h1".to_string(), "h2".to_string()],
             synced_hosts: vec![],
             reason: "test".to_string(),
+            keep_attrs: Vec::new(),
         };
 
         let result = distribute_pooled(&hosts, &decision, 5, &limiter, &pool, None).await;
@@ -276,6 +352,7 @@ mod tests {
                 target_hosts: vec!["h1".to_string()],
                 synced_hosts: vec![],
                 reason: "test".to_string(),
+                keep_attrs: Vec::new(),
             })
             .collect();
         let mut distribution =

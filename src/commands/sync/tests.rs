@@ -15,6 +15,7 @@ fn make_file_info(host: &str, _path: &str, hash: &str) -> FileInfo {
         host: host.to_string(),
         mtime: 1000,
         hash: hash.to_string(),
+        attrs: 0,
     }
 }
 
@@ -23,6 +24,7 @@ fn make_file_info_mtime(host: &str, hash: &str, mtime: i64) -> FileInfo {
         host: host.to_string(),
         mtime,
         hash: hash.to_string(),
+        attrs: 0,
     }
 }
 
@@ -651,4 +653,13 @@ fn dir_listing_with_errors_is_partial() {
             vec![super::types::Unlisted::Unreadable],
         )
     );
+}
+
+#[test]
+fn metadata_reports_windows_attribute_bits() {
+    let paths = vec!["~/a".to_string(), "~/b".to_string()];
+    let out = "---FILE:~/a\n1 2 6\nabc\n---FILE:~/b\n1 2\nabc  b\n";
+    let parsed = parse_batch_metadata_output(out, &paths, "h");
+    assert_eq!(parsed["~/a"].found.as_ref().unwrap().attrs, 6);
+    assert_eq!(parsed["~/b"].found.as_ref().unwrap().attrs, 0);
 }
