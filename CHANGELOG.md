@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-25
 
+- docs: record nine lessons in `docs/note/` and send them to the skills' inbox
 - fix: output from `cmd` hosts is decoded by the host's console code page (B128)
 - fix: metrics are collected on `cmd` hosts without `wmic`, through PowerShell (B123)
 - fix: `sync` and `cp` can overwrite read-only files on Windows hosts, which stay read-only (B130)
