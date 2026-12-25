@@ -374,7 +374,10 @@ async fn exec_on_host_pooled(
     // The upload is in place: from here every path goes through the cleanup.
     let exec_cmd = match host.shell {
         ShellType::Sh | ShellType::Cmd => remote_path_quoted.clone(),
-        ShellType::PowerShell => format!("powershell -File {}", remote_path_quoted),
+        // B129: without the `exit`, the outer PowerShell reports any failure as 1.
+        ShellType::PowerShell => {
+            format!("powershell -File {remote_path_quoted}; exit $LASTEXITCODE")
+        }
     };
 
     let exec_cmd = if sudo {

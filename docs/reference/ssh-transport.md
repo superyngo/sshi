@@ -263,3 +263,7 @@ Remote output is decoded as UTF-8. On PowerShell hosts, `run`, `exec`, `check`, 
 - A `run` command that begins with `param(` or `using` does not parse after the prefix.
 
 Cmd hosts are not prefixed.
+
+## Exit Codes on PowerShell Hosts
+
+`exec` ends its command with `; exit $LASTEXITCODE`, so the script's own code is reported. `run` passes the command through unchanged: as with plain `ssh`, the default PowerShell reports a failing native program as exit 1. End the command with `; exit $LASTEXITCODE` to get the program's code.
