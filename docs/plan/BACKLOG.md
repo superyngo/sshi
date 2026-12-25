@@ -32,7 +32,6 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 
 | ID | Opened | Verified | Pri | Finding | Evidence | Effort | Acceptance |
 |---|---|---|---|---|---|---|---|
-| B123 | 2026-12-24 | 2026-12-24 | P2 | The cmd metric probes call `wmic`, which newer Windows 11 builds no longer install by default, so those metrics cannot be collected there | `src/metrics/probes/cmd.rs` `command_for` | S | On a Windows host without `wmic`, a cmd host's `cpu_arch`, `memory`, `swap`, `disk`, `cpu_load` and `battery` are collected |
 | B128 | 2026-12-25 | 2026-12-25 | P3 | On a `cmd` host with a non-UTF-8 code page, non-ASCII output is likely garbled (B126 fixed PowerShell hosts only). Under the PowerShell default shell, `chcp 65001` left cmd's `echo` in code page 950; no real `cmd` host tried | `src/host/shell.rs` `utf8_output` | M | On a real `cmd` host, `run`, `exec` and `check` show non-ASCII output correctly |
 
 ## Pending verification
@@ -73,7 +72,7 @@ Blocked on a person or third party. **Not counted as open.**
 
 | ID | Finding | Closed by |
 |---|---|---|
-| B130 | `sync` and `cp` could not overwrite a read-only file on a Windows host | commit "fix: sync and cp replace read-only files on Windows hosts (B130)" (2026-12-25) — `sync` and `cp` to `ezpad`, before and after |
+| B123 | The cmd metric probes needed `wmic`; without it CIM queries now run through PowerShell. With `wmic` present a failed `swap` or `battery` query still counts as collected | commit "fix: cmd metrics without wmic (B123)" (2026-12-25) — `check` with `shell = "cmd"` run by `cmd.exe` on `ezpad`, with and without `wmic` on PATH |
 | B129 | `exec` on a PowerShell host reported exit 1 for any script exit code | commit "fix: exec reports a PowerShell script's own exit code (B129)" (2026-12-25) — `exec` on `ezpad`, before and after; `run` keeps the shell's behaviour, as plain `ssh` does |
 | B127 | `sync` over a Windows file dropped its Hidden and System attributes | commit "fix: sync keeps Windows Hidden and System attributes (B127)" (2026-12-25) — `sync` to `ezpad`, before and after |
 | B126 | Non-ASCII output from PowerShell hosts was garbled | commit "fix: read PowerShell host output as UTF-8 (B126)" (2026-12-25) — `run`, `exec`, `check` on a code page 950 host |
