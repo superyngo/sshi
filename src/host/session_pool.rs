@@ -626,7 +626,15 @@ impl RusshSessionPool {
                 crate::host::sftp::sweep_stale_temps(&sftp, &dir, timeout).await;
             }
         }
-        crate::host::sftp::upload(
+        // B130: Windows refuses to replace a read-only file, so lift the flag
+        // for the upload and put it back, whether or not the upload worked.
+        let locked = is_read_only_on_windows(host.shell, old_mode);
+        if locked {
+            self.set_read_only(host, &dest, false, timeout_secs)
+                .await
+                .context("cannot replace the read-only file")?;
+        }
+        let sent = crate::host::sftp::upload(
             &sftp,
             rename.as_ref().as_ref(),
             local_path,
@@ -635,7 +643,29 @@ impl RusshSessionPool {
             attrs.mtime,
             timeout,
         )
-        .await
+        .await;
+        if !locked {
+            return sent;
+        }
+        let restored = self.set_read_only(host, &dest, true, timeout_secs).await;
+        match (sent, restored) {
+            (Ok(()), restored) => restored.context("uploaded, but could not set read-only again"),
+            (Err(e), Ok(())) => Err(e),
+            (Err(e), Err(r)) => Err(e.context(format!("{dest} is left writable ({r:#})"))),
+        }
+    }
+
+    async fn set_read_only(
+        &self,
+        host: &crate::config::schema::HostEntry,
+        path: &str,
+        on: bool,
+        timeout_secs: u64,
+    ) -> Result<()> {
+        let cmd = read_only_cmd(host.shell, path, on)?;
+        let output = self.exec(&host.ssh_host, &cmd, timeout_secs).await?;
+        anyhow::ensure!(output.success, "{}", output.stderr.trim());
+        Ok(())
     }
 
     /// Download a remote file via SFTP.
@@ -1205,8 +1235,33 @@ async fn exec_until(
     })
 }
 
+/// Win32-OpenSSH reports a read-only file as one without the owner write bit.
+fn is_read_only_on_windows(shell: ShellType, mode: Option<u32>) -> bool {
+    shell != ShellType::Sh && mode.is_some_and(|m| m & 0o200 == 0)
+}
+
+fn read_only_cmd(shell: ShellType, path: &str, on: bool) -> Result<String> {
+    let script = format!(
+        "$i=Get-Item -Force -LiteralPath {} -ErrorAction Stop; $i.IsReadOnly = ${on}",
+        crate::host::quote::quote_path(ShellType::PowerShell, path)?
+    );
+    Ok(crate::host::shell::powershell_script(shell, &script))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_windows_files_without_the_write_bit_are_read_only() {
+        use super::{is_read_only_on_windows, read_only_cmd};
+        use crate::config::schema::ShellType;
+        assert!(is_read_only_on_windows(ShellType::PowerShell, Some(0o444)));
+        assert!(!is_read_only_on_windows(ShellType::PowerShell, Some(0o644)));
+        assert!(!is_read_only_on_windows(ShellType::PowerShell, None));
+        assert!(!is_read_only_on_windows(ShellType::Sh, Some(0o444)));
+        let cmd = read_only_cmd(ShellType::PowerShell, "C:\\a b.txt", false).unwrap();
+        assert!(cmd.ends_with("$i.IsReadOnly = $false"), "{cmd}");
+    }
+
     /// B111: a stream keeps its first bytes and says it was cut.
     #[test]
     fn stream_stops_at_the_limit_and_marks_it() {

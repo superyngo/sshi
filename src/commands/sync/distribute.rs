@@ -6,9 +6,9 @@ use anyhow::{Context as _, Result};
 
 use crate::config::schema::{HostEntry, ShellType};
 use crate::host::concurrency::ConcurrencyLimiter;
-use crate::host::quote::{ps_in_cmd, quote_path};
+use crate::host::quote::quote_path;
 use crate::host::session_pool::SessionPool;
-use crate::host::shell::utf8_output;
+use crate::host::shell::powershell_script;
 
 use super::types::SyncDecision;
 
@@ -107,10 +107,7 @@ async fn restore_attrs(
          $i.Attributes = $i.Attributes -bor {bits}",
         quote_path(ShellType::PowerShell, path)?
     );
-    let cmd = match host.shell {
-        ShellType::Cmd => ps_in_cmd(&script),
-        shell => utf8_output(shell, &script),
-    };
+    let cmd = powershell_script(host.shell, &script);
     let failed = "uploaded, but could not restore the Hidden/System attributes";
     let output = sessions
         .exec(&host.ssh_host, &cmd, timeout)

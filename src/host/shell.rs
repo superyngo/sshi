@@ -74,6 +74,14 @@ pub fn utf8_output(shell: ShellType, command: &str) -> String {
     }
 }
 
+/// The command that runs a PowerShell script on a Windows host.
+pub fn powershell_script(shell: ShellType, script: &str) -> String {
+    match shell {
+        ShellType::Cmd => crate::host::quote::ps_in_cmd(script),
+        shell => utf8_output(shell, script),
+    }
+}
+
 /// Wrap a command for sudo execution based on shell type.
 ///
 /// Refuses Windows hosts (PowerShell and Cmd) because `Start-Process -Verb RunAs`
