@@ -253,3 +253,13 @@ Every value interpolated into a remote command string — sync paths, `[[check]]
 | **Host Key Discovery (`init`)** | System Subprocess (`ssh-keyscan`); `russh` behind a jump host | `src/commands/init/core.rs` | Appends unhashed keys to `known_hosts`. A host behind a jump host is read through the tunnel (`scan_key_via_jump`); a jump host with no key yet is scanned and added first |
 | **SSH Key Generation (`init`)** | System Subprocess (`ssh-keygen`) | `src/commands/init/mod.rs` | Runs interactive `ssh-keygen -t ed25519` when no default private key is found |
 | **Public Key Deployment (`init`)** | System Subprocess (`ssh-copy-id`) | `src/commands/init/mod.rs` | Runs interactive `ssh-copy-id <host>` to install public keys on auth-failed hosts |
+
+## Output Encoding
+
+Remote output is decoded as UTF-8. On PowerShell hosts, `run`, `exec`, `check`, and the home and `%TEMP%` lookups prefix the command with `[Console]::OutputEncoding=[Text.Encoding]::UTF8;` (`host::shell::utf8_output`), because Windows PowerShell otherwise writes in the console code page. Effects:
+
+- Programs started by the command see code page 65001, so Windows tools and child PowerShell processes may print their messages in English.
+- PowerShell error messages quote the command line, so the prefix can appear in them.
+- A `run` command that begins with `param(` or `using` does not parse after the prefix.
+
+Cmd hosts are not prefixed.
