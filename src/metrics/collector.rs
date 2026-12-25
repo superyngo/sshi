@@ -1,6 +1,7 @@
 //! Orchestrate metric collection on remote hosts via shell probes.
 
 use crate::host::session_pool::{RemoteOutput, TRUNCATED_ERROR};
+use crate::host::shell::utf8_output;
 use anyhow::Result;
 use serde_json::Value;
 
