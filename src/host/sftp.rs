@@ -36,7 +36,8 @@ pub async fn remote_home_dir(
         ShellType::Cmd => "echo %USERPROFILE%",
     };
 
-    let out = super::session_pool::exec_on_handle(handle, cmd, timeout).await?;
+    let cmd = super::shell::utf8_output(shell, cmd);
+    let out = super::session_pool::exec_on_handle(handle, &cmd, timeout).await?;
     home_from_output(out.success, &out.stdout)
 }
 

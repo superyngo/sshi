@@ -383,6 +383,7 @@ async fn exec_on_host_pooled(
         exec_cmd
     };
 
+    let exec_cmd = shell::utf8_output(host.shell, &exec_cmd);
     let output = sessions
         .exec_cancellable(&host.ssh_host, &exec_cmd, timeout, cancel)
         .await;
@@ -419,6 +420,7 @@ async fn get_expanded_temp_dir_pooled(
         ShellType::Sh => unreachable!(),
     };
 
+    let echo_cmd = shell::utf8_output(host.shell, &echo_cmd);
     let output = sessions.exec(&host.ssh_host, &echo_cmd, timeout).await?;
 
     if output.truncated {

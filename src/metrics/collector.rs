@@ -42,6 +42,7 @@ pub async fn collect_pooled(
     if !enabled.is_empty() {
         let batch_cmd = probes::batch_command(host.shell, enabled);
         if !batch_cmd.is_empty() {
+            let batch_cmd = utf8_output(host.shell, &batch_cmd);
             match sessions
                 .exec(&host.ssh_host, &batch_cmd, timeout_secs)
                 .await
@@ -111,6 +112,7 @@ pub async fn collect_pooled(
             }
         };
         if !batch_cmd.is_empty() {
+            let batch_cmd = utf8_output(host.shell, &batch_cmd);
             match sessions
                 .exec(&host.ssh_host, &batch_cmd, timeout_secs)
                 .await

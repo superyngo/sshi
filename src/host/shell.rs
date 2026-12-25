@@ -61,6 +61,19 @@ pub fn temp_dir(shell: ShellType) -> &'static str {
     }
 }
 
+/// Make a command's output arrive as UTF-8, which is how it is decoded (B126).
+/// Windows PowerShell otherwise writes in the console code page. Apply it to the
+/// command sent, not to the one shown or logged. Cmd hosts are left as they are:
+/// `chcp 65001` does not reliably cover cmd's own built-ins.
+pub fn utf8_output(shell: ShellType, command: &str) -> String {
+    match shell {
+        ShellType::PowerShell => {
+            format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {command}")
+        }
+        ShellType::Sh | ShellType::Cmd => command.to_string(),
+    }
+}
+
 /// Wrap a command for sudo execution based on shell type.
 ///
 /// Refuses Windows hosts (PowerShell and Cmd) because `Start-Process -Verb RunAs`
@@ -113,6 +126,17 @@ fn is_compound(command: &str) -> bool {
 mod tests {
     use super::*;
     use crate::config::schema::ShellType;
+
+    /// B126: PowerShell hosts are told to answer in UTF-8; others are untouched.
+    #[test]
+    fn utf8_output_prefixes_powershell_only() {
+        assert_eq!(
+            utf8_output(ShellType::PowerShell, "dir"),
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; dir"
+        );
+        assert_eq!(utf8_output(ShellType::Sh, "ls"), "ls");
+        assert_eq!(utf8_output(ShellType::Cmd, "dir"), "dir");
+    }
 
     #[test]
     fn test_temp_dir_sh() {

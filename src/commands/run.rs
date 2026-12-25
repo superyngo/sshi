@@ -133,6 +133,7 @@ pub(crate) async fn run_on(
         let sessions = pool.session_pool.clone();
         let ssh_host = host.ssh_host.clone();
         let cancel = ctx.cancel.clone();
+        let cmd = shell::utf8_output(host.shell, &cmd);
         fan.spawn(&host, progress, async move {
             sessions
                 .exec_cancellable(&ssh_host, &cmd, timeout, &cancel)
