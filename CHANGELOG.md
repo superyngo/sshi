@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-24
 
+- chore: move the `cli.rs` test module to the end of the file (clippy `items_after_test_module` on Rust 1.101)
 - fix: log times in `log`, the View tab and log reports are labelled `UTC` (B117)
 - fix(tui): an empty or duplicate host name is refused, as for check and sync names (B117)
 - fix: `~` in `[settings].state_dir` expands to the home directory instead of creating a folder named `~`; a database already created there is not moved (B117)
