@@ -281,6 +281,22 @@ async fn exec_skips_a_host_with_another_shell() {
     assert!(mock.uploads().is_empty() && mock.exec_calls().is_empty());
 }
 
+/// B129: the outer PowerShell turns any native failure into exit 1.
+#[tokio::test]
+async fn exec_passes_on_a_powershell_scripts_exit_code() {
+    let config = CONFIG.replace("shell = \"sh\"", "shell = \"powershell\"");
+    let (ctx, hosts) = context(&config);
+    let mock = mock().with_exec("h-ok", "$env:TEMP", output(0, "C:/t\n", ""));
+    let (pool, mock) = pool(mock, &hosts);
+    exec(&ctx, &hosts, pool, "s.ps1", true).await;
+    let ran = commands_for(&mock, "h-ok");
+    assert!(
+        ran.iter()
+            .any(|c| c.contains("powershell -File") && c.ends_with("; exit $LASTEXITCODE")),
+        "{ran:?}"
+    );
+}
+
 #[tokio::test]
 async fn cp_reports_partial_and_unavailable_hosts_as_errors() {
     let (ctx, hosts) = context(CONFIG);

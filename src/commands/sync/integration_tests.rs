@@ -69,6 +69,7 @@ fn make_decision(path: &str, source: &str, targets: &[&str]) -> SyncDecision {
         target_hosts: targets.iter().map(|s| s.to_string()).collect(),
         synced_hosts: vec![],
         reason: "test decision".to_string(),
+        keep_attrs: Vec::new(),
     }
 }
 

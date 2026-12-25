@@ -34,8 +34,7 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 |---|---|---|---|---|---|---|---|
 | B123 | 2026-12-24 | 2026-12-24 | P2 | The cmd metric probes call `wmic`, which newer Windows 11 builds no longer install by default, so those metrics cannot be collected there | `src/metrics/probes/cmd.rs` `command_for` | S | On a Windows host without `wmic`, a cmd host's `cpu_arch`, `memory`, `swap`, `disk`, `cpu_load` and `battery` are collected |
 | B128 | 2026-12-25 | 2026-12-25 | P3 | On a `cmd` host with a non-UTF-8 code page, non-ASCII output is likely garbled (B126 fixed PowerShell hosts only). Under the PowerShell default shell, `chcp 65001` left cmd's `echo` in code page 950; no real `cmd` host tried | `src/host/shell.rs` `utf8_output` | M | On a real `cmd` host, `run`, `exec` and `check` show non-ASCII output correctly |
-| B129 | 2026-12-25 | 2026-12-25 | P3 | On PowerShell hosts, `run` and `exec` report exit 1 for any native non-zero exit (a script ending `exit 3` shows exit 1; seen on `ezpad`) | `src/commands/exec.rs` runs `powershell -File` through the default shell, which collapses the code | S | The reported exit code is the script's own |
-| B127 | 2026-12-25 | 2026-12-25 | P3 | `sync` over an existing Windows file drops its Hidden and System attributes, so a skipped `desktop.ini` synced by name then appears in folder listings (seen on `ezpad`) | `src/host/sftp.rs` uploads to a temp file and renames it over the target | S | The target keeps its attributes after being overwritten |
+| B130 | 2026-12-25 | 2026-12-25 | P3 | `sync` and `cp` cannot overwrite a read-only file on a Windows host: the rename over it fails with `PermissionDenied` (seen on `ezpad`) | `src/host/sftp.rs` `upload` renames the temp file over the target | S | Decided behaviour (overwrite and keep read-only, or a clearer message) works on a Windows host |
 
 ## Pending verification
 
@@ -75,6 +74,8 @@ Blocked on a person or third party. **Not counted as open.**
 
 | ID | Finding | Closed by |
 |---|---|---|
+| B129 | `exec` on a PowerShell host reported exit 1 for any script exit code | commit "fix: exec reports a PowerShell script's own exit code (B129)" (2026-12-25) — `exec` on `ezpad`, before and after; `run` keeps the shell's behaviour, as plain `ssh` does |
+| B127 | `sync` over a Windows file dropped its Hidden and System attributes | commit "fix: sync keeps Windows Hidden and System attributes (B127)" (2026-12-25) — `sync` to `ezpad`, before and after |
 | B126 | Non-ASCII output from PowerShell hosts was garbled | commit "fix: read PowerShell host output as UTF-8 (B126)" (2026-12-25) — `run`, `exec`, `check` on a code page 950 host |
 | B94 | Windows `sync` misread `[ ]` and hidden files and listed `~\` paths | commit "fix: Windows sync reads names literally and sees hidden files (B94)" (2026-12-25) — two-way folder sync with a real Windows host (PowerShell) and a Linux peer |
 | B125 | TUI `sync` with no entry and no path reported every host ok | commit "fix(tui): refuse a sync with nothing selected (B125)" (2026-12-25) |

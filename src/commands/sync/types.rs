@@ -11,6 +11,8 @@ pub(crate) struct FileInfo {
     pub(crate) host: String,
     pub(crate) mtime: i64,
     pub(crate) hash: String,
+    /// Windows Hidden (2) and System (4) bits; 0 elsewhere (B127).
+    pub(crate) attrs: u32,
 }
 
 pub(crate) struct CollectResult {
@@ -29,6 +31,8 @@ pub(crate) struct SyncDecision {
     pub(crate) target_hosts: Vec<String>,
     pub(crate) synced_hosts: Vec<String>,
     pub(crate) reason: String,
+    /// Targets whose Hidden/System bits the upload has to put back (B127).
+    pub(crate) keep_attrs: Vec<(String, u32)>,
 }
 
 pub(crate) type SkipInfo = Option<(String, String)>;
