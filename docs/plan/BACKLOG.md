@@ -32,7 +32,6 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 
 | ID | Opened | Verified | Pri | Finding | Evidence | Effort | Acceptance |
 |---|---|---|---|---|---|---|---|
-| B131 | 2026-12-25 | 2026-12-25 | P3 | On a `cmd` host without `wmic`, `check` metrics took 28.7-29.9s on a slow host (`ezpad`, through a `cmd.exe` shim), close to the 30s default timeout; starting PowerShell is most of it | `src/metrics/probes/cmd.rs` | S | Such a host does not time out at the default settings |
 
 ## Pending verification
 
@@ -67,6 +66,7 @@ Blocked on a person or third party. **Not counted as open.**
 | Streaming sync relay instead of local temp file | Disk relay is reliable at current sizes | Benchmarks show local I/O is the bottleneck | 2026-11-20 |
 | UI localization | No i18n decision made; ~150 hard-coded strings | Decision to support a second language | 2026-11-20 |
 | Drop the legacy `sync_state` table (B19 follow-up): writes stopped, the table and old placeholder rows remain in existing DBs | User decided 2026-09-26 to keep it: the rows are unused and harmless, and a `DROP TABLE` migration deletes them irreversibly and locks out older binaries (B58) | Another schema migration is needed anyway, or 2.0.0 — then add `DROP TABLE IF EXISTS sync_state` to it | 2026-11-20 |
+| `check` on a `cmd` host without `wmic` is slower (B131): the metric batch took 12.0-13.8s against 4.2-6.3s with it, run by `cmd.exe` on `ezpad` | Well inside the 30s default timeout; the 28.7-29.9s first recorded was mostly the test shim | A timeout on such a host is reported | 2027-03-23 |
 
 ## Done
 
