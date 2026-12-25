@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod cancel;
+pub mod codepage;
 pub mod concurrency;
 pub mod pool;
 pub mod quote;

@@ -29,6 +29,7 @@ pub async fn remote_home_dir(
     handle: &Handle<SshHandler>,
     shell: ShellType,
     timeout: Duration,
+    encoding: Option<&'static encoding_rs::Encoding>,
 ) -> Result<String> {
     let cmd = match shell {
         ShellType::Sh => "echo $HOME",
@@ -37,7 +38,7 @@ pub async fn remote_home_dir(
     };
 
     let cmd = super::shell::utf8_output(shell, cmd);
-    let out = super::session_pool::exec_on_handle(handle, &cmd, timeout).await?;
+    let out = super::session_pool::exec_on_handle(handle, &cmd, timeout, encoding).await?;
     home_from_output(out.success, &out.stdout)
 }
 
