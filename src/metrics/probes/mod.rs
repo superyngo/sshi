@@ -53,6 +53,32 @@ mod tests {
         assert!(cmd.contains("---METRIC:cpu_arch"));
     }
 
+    /// B123: `wmic` is gone from newer Windows; cmd.exe takes 8191 characters.
+    #[test]
+    fn test_batch_command_cmd_works_without_wmic() {
+        let metrics: Vec<String> = [
+            "online",
+            "system_info",
+            "cpu_arch",
+            "memory",
+            "swap",
+            "disk",
+            "cpu_load",
+            "network",
+            "battery",
+            "ip_address",
+        ]
+        .map(String::from)
+        .to_vec();
+        let cmd = batch_command(ShellType::Cmd, &metrics);
+        assert!(
+            cmd.contains("where /q wmic && (echo ---METRIC:cpu_arch"),
+            "{cmd}"
+        );
+        assert!(cmd.contains("where /q wmic || powershell "), "{cmd}");
+        assert!(cmd.len() < 8191, "{}", cmd.len());
+    }
+
     #[test]
     fn test_batch_command_empty() {
         assert!(batch_command(ShellType::Sh, &[]).is_empty());
