@@ -33,6 +33,7 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 | ID | Opened | Verified | Pri | Finding | Evidence | Effort | Acceptance |
 |---|---|---|---|---|---|---|---|
 | B128 | 2026-12-25 | 2026-12-25 | P3 | On a `cmd` host with a non-UTF-8 code page, non-ASCII output is likely garbled (B126 fixed PowerShell hosts only). Under the PowerShell default shell, `chcp 65001` left cmd's `echo` in code page 950; no real `cmd` host tried | `src/host/shell.rs` `utf8_output` | M | On a real `cmd` host, `run`, `exec` and `check` show non-ASCII output correctly |
+| B131 | 2026-12-25 | 2026-12-25 | P3 | On a `cmd` host without `wmic`, `check` metrics took 28.7-29.9s on a slow host (`ezpad`, through a `cmd.exe` shim), close to the 30s default timeout; starting PowerShell is most of it | `src/metrics/probes/cmd.rs` | S | Such a host does not time out at the default settings |
 
 ## Pending verification
 
