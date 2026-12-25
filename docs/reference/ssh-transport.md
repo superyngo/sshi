@@ -256,13 +256,13 @@ Every value interpolated into a remote command string — sync paths, `[[check]]
 
 ## Output Encoding
 
-Remote output is decoded as UTF-8. On PowerShell hosts, `run`, `exec`, `check`, and the home and `%TEMP%` lookups prefix the command with `[Console]::OutputEncoding=[Text.Encoding]::UTF8;` (`host::shell::utf8_output`), because Windows PowerShell otherwise writes in the console code page. Effects:
+Remote output that is valid UTF-8 is read as such. On PowerShell hosts, `run`, `exec`, `check`, and the home and `%TEMP%` lookups prefix the command with `[Console]::OutputEncoding=[Text.Encoding]::UTF8;` (`host::shell::utf8_output`), because Windows PowerShell otherwise writes in the console code page. Effects:
 
 - Programs started by the command see code page 65001, so Windows tools and child PowerShell processes may print their messages in English.
 - PowerShell error messages quote the command line, so the prefix can appear in them.
 - A `run` command that begins with `param(` or `using` does not parse after the prefix.
 
-Cmd hosts are not prefixed.
+Cmd hosts are not prefixed, as `chcp 65001` breaks `findstr` with non-ASCII patterns. Instead the pool runs `chcp` once on connecting and decodes any stream that is not valid UTF-8 by that code page (`host::codepage`): 866, 874, 932, 936, 949, 950 and 1250-1258. Other pages, and a stream mixing UTF-8 with code page text, still come out garbled.
 
 ## Exit Codes on PowerShell Hosts
 

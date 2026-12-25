@@ -16,6 +16,7 @@ use russh_sftp::client::SftpSession;
 
 use super::auth::{authenticate, SharedPassphraseCache, SshAuthSender};
 use super::cancel::CancelFlag;
+use super::codepage;
 use crate::config::schema::HostEntry;
 use crate::config::ssh_config::ResolvedHostConfig;
 
@@ -222,6 +223,8 @@ pub struct RusshSessionPool {
     sessions: std::sync::RwLock<HashMap<String, Arc<Handle<SshHandler>>>>,
     /// hosts that failed to connect: (alias, error message)
     failed: Vec<(String, String)>,
+    /// Keyed by `ssh_host`.
+    code_pages: HashMap<String, &'static encoding_rs::Encoding>,
     /// hosts that failed the SFTP probe: (name, error message)
     sftp_failed: Vec<(String, String)>,
     /// cached remote home directories: host alias → home path
@@ -333,10 +336,16 @@ impl RusshSessionPool {
                 }
             }
         }
+        let cmd_hosts: std::collections::HashSet<&str> = hosts
+            .iter()
+            .filter(|h| h.shell == ShellType::Cmd)
+            .map(|h| h.ssh_host.as_str())
+            .collect();
         for (alias, jump) in &jumps {
             if conflicting.contains(alias) {
                 continue;
             }
+            let is_cmd = cmd_hosts.contains(alias.as_str());
             let alias = alias.clone();
             let jump = jump.clone();
             let cache = cache.clone();
@@ -355,11 +364,16 @@ impl RusshSessionPool {
                     auth_sender.as_ref(),
                 )
                 .await;
-                (alias, result)
+                let encoding = match &result {
+                    Ok((handle, _)) if is_cmd => query_code_page(handle, timeout).await,
+                    _ => None,
+                };
+                (alias, result, encoding)
             });
         }
 
         let mut sessions: HashMap<String, Arc<Handle<SshHandler>>> = HashMap::new();
+        let mut code_pages = HashMap::new();
         let mut failed: Vec<(String, String)> = conflicting
             .into_iter()
             .map(|alias| {
@@ -371,7 +385,10 @@ impl RusshSessionPool {
         let mut proxy_cancels: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
 
         while let Some(jh) = set.join_next().await {
-            let (alias, result) = jh.context("task panic")?;
+            let (alias, result, encoding) = jh.context("task panic")?;
+            if let Some(encoding) = encoding {
+                code_pages.insert(alias.clone(), encoding);
+            }
             match result {
                 Ok((handle, cancel_tx)) => {
                     sessions.insert(alias, Arc::new(handle));
@@ -391,6 +408,7 @@ impl RusshSessionPool {
         Ok(Self {
             sessions: std::sync::RwLock::new(sessions),
             failed,
+            code_pages,
             sftp_failed: Vec::new(),
             home_dirs: tokio::sync::Mutex::new(HashMap::new()),
             sftp_cache: LazyCache::new(),
@@ -416,6 +434,11 @@ impl RusshSessionPool {
     /// Names of all successfully connected hosts.
     pub fn reachable_hosts(&self) -> Vec<String> {
         self.sessions.read().unwrap().keys().cloned().collect()
+    }
+
+    /// The console code page of a cmd host; `None` elsewhere (B128).
+    fn code_page(&self, host_alias: &str) -> CodePage {
+        self.code_pages.get(host_alias).copied()
     }
 
     /// The host's session handle. If russh reports the connection closed
@@ -512,7 +535,14 @@ impl RusshSessionPool {
 
         let started = std::time::Instant::now();
         tracing::debug!(host = host_alias, cmd = %crate::util::truncate(cmd, 200), "exec");
-        let out = exec_until(&handle, cmd, Duration::from_secs(timeout_secs), cancel).await;
+        let out = exec_until(
+            &handle,
+            cmd,
+            Duration::from_secs(timeout_secs),
+            cancel,
+            self.code_page(host_alias),
+        )
+        .await;
         let ms = started.elapsed().as_millis() as u64;
         match &out {
             Ok(o) => tracing::debug!(host = host_alias, exit = ?o.exit_code, ms, "exec done"),
@@ -535,7 +565,9 @@ impl RusshSessionPool {
             }
         }
         let handle = self.handle(host_alias).await?;
-        let home = crate::host::sftp::remote_home_dir(&handle, shell, timeout).await?;
+        let home =
+            crate::host::sftp::remote_home_dir(&handle, shell, timeout, self.code_page(host_alias))
+                .await?;
         self.home_dirs
             .lock()
             .await
@@ -722,8 +754,10 @@ impl RusshSessionPool {
 
         let mut set = tokio::task::JoinSet::new();
         for (ssh_host, shell, handle) in tasks {
+            let encoding = self.code_page(&ssh_host);
             set.spawn(async move {
-                let home = crate::host::sftp::remote_home_dir(&handle, shell, timeout).await;
+                let home =
+                    crate::host::sftp::remote_home_dir(&handle, shell, timeout, encoding).await;
                 match home {
                     Err(e) => (ssh_host, None, None, Some(format!("home dir: {:#}", e))),
                     Ok(home_dir) => match open_sftp_bounded(&handle, timeout).await {
@@ -1133,13 +1167,23 @@ impl Stream {
         self.truncated |= kept < data.len();
     }
 
-    fn text(&self) -> String {
-        let mut text = String::from_utf8_lossy(&self.bytes).into_owned();
+    fn text(&self, encoding: CodePage) -> String {
+        let mut text = codepage::decode(&self.bytes, encoding, self.truncated);
         if self.truncated {
             text.push_str(TRUNCATED_MARKER);
         }
         text
     }
+}
+
+/// How to read output that is not UTF-8.
+type CodePage = Option<&'static encoding_rs::Encoding>;
+
+/// Ask a cmd host for its console code page. A failure leaves output read as
+/// UTF-8.
+async fn query_code_page(handle: &Handle<SshHandler>, timeout: Duration) -> CodePage {
+    let out = exec_on_handle(handle, "chcp", timeout, None).await.ok()?;
+    codepage::from_chcp(&out.stdout)
 }
 
 /// Output collected from an exec channel.
@@ -1169,8 +1213,9 @@ pub async fn exec_on_handle(
     handle: &Handle<SshHandler>,
     cmd: &str,
     timeout: Duration,
+    encoding: CodePage,
 ) -> Result<RemoteOutput> {
-    exec_until(handle, cmd, timeout, &CancelFlag::default()).await
+    exec_until(handle, cmd, timeout, &CancelFlag::default(), encoding).await
 }
 
 /// [`exec_on_handle`] that also stops when `cancel` is set. A command stopped
@@ -1181,6 +1226,7 @@ async fn exec_until(
     cmd: &str,
     timeout: Duration,
     cancel: &CancelFlag,
+    encoding: CodePage,
 ) -> Result<RemoteOutput> {
     let deadline = tokio::time::Instant::now() + timeout;
     let start = async {
@@ -1215,8 +1261,8 @@ async fn exec_until(
         let _ = tokio::time::timeout(SIGNAL_GRACE, channel.close()).await;
     }
 
-    let stdout = out.stdout.text();
-    let stderr = out.stderr.text();
+    let stdout = out.stdout.text(encoding);
+    let stderr = out.stderr.text(encoding);
     if let Some(cancelled) = stopped {
         return Err(Interrupted {
             cancelled,
@@ -1268,13 +1314,13 @@ mod tests {
         let mut full = super::Stream::default();
         full.push(&vec![b'a'; super::OUTPUT_LIMIT]);
         assert!(!full.truncated);
-        assert_eq!(full.text().len(), super::OUTPUT_LIMIT);
+        assert_eq!(full.text(None).len(), super::OUTPUT_LIMIT);
         full.push(b"b");
         full.push(b"c");
         assert!(full.truncated);
         assert_eq!(full.bytes.len(), super::OUTPUT_LIMIT);
         assert!(full
-            .text()
+            .text(None)
             .ends_with(&format!("a{}", super::TRUNCATED_MARKER)));
     }
 

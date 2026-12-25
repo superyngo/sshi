@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### 2026-12-25
 
+- fix: output from `cmd` hosts is decoded by the host's console code page (B128)
 - fix: metrics are collected on `cmd` hosts without `wmic`, through PowerShell (B123)
 - fix: `sync` and `cp` can overwrite read-only files on Windows hosts, which stay read-only (B130)
 - fix: `exec` on PowerShell hosts reports the script's own exit code instead of 1 (B129)

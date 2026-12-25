@@ -83,6 +83,7 @@ unicode-width = "0.1"
 
 # Unicode grapheme clustering (cursor moves by grapheme in InputField)
 unicode-segmentation = "1.10"
+encoding_rs = "0.8.44"
 
 [features]
 default = ["tui"]
