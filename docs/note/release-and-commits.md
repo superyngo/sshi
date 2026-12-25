@@ -18,4 +18,4 @@ incomplete. Why the lines were left out is not recorded.
 
 ## Cases
 
-B115 in [BACKLOG-done](../plan/BACKLOG-done.md) or [BACKLOG](../plan/BACKLOG.md); commits above.
+B115 in [BACKLOG](../plan/BACKLOG.md); commits above.
