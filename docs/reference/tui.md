@@ -221,6 +221,8 @@ Focus moves linearly through focusable elements using `↑` / `↓` / `j` / `k`:
    - `Cp`: `CpLocal` (local file/dir/glob), `CpRemote` (remote destination path).
 10. `Execute`: Action button. Press `Enter` to run.
 
+A `check` or `sync` whose picked entry was renamed or deleted since it was picked does not start: the footer names the unknown entry, and picking again in `Entries` drops it. A `sync` with no entry and no path does not start either.
+
 `Enter` and `e` (edit) open the focused text field or picker; only `Enter` on `Execute` (or `Ctrl+R`) runs.
 
 #### Global Operate Shortcuts
