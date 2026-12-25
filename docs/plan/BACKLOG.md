@@ -34,7 +34,6 @@ Grouped 2026-12-24 by shared code. Each batch gets one diagnosis report and appr
 |---|---|---|---|---|---|---|---|
 | B94 | 2026-12-23 | 2026-12-23 | P1 | Windows sync: names with `[ ]` and hidden files read as missing and get overwritten; directory expansion returns `~\` paths SFTP cannot open | `src/commands/sync/collect.rs` `build_batch_metadata_cmd`, `build_dir_expand_cmd`, `parse_dir_expand_output`; the cmd branch of `build_dir_expand_cmd` returns absolute paths, which a second folder `sync` treats as extra files for every host (seen 2026-12-23 on a simulated cmd host) | M | On a real Windows host, a directory sync including `a[1].txt` and a hidden file works both ways |
 | B123 | 2026-12-24 | 2026-12-24 | P2 | The cmd metric probes call `wmic`, which newer Windows 11 builds no longer install by default, so those metrics cannot be collected there | `src/metrics/probes/cmd.rs` `command_for` | S | On a Windows host without `wmic`, a cmd host's `cpu_arch`, `memory`, `swap`, `disk`, `cpu_load` and `battery` are collected |
-| B124 | 2026-12-25 | 2026-12-25 | P3 | TUI silently ignores a selected `[[check]]` / `[[sync]]` entry name that was renamed or deleted after it was picked; the CLI refuses an unknown name (found by reading the code, not reproduced) | `src/tui/app/operation.rs` calls `check_core` / `sync_core` without `ensure_check_names` / `ensure_sync_names` | S | The TUI reports the unknown name instead of running without it |
 
 ## Pending verification
 
@@ -72,6 +71,7 @@ Blocked on a person or third party. **Not counted as open.**
 
 | ID | Finding | Closed by |
 |---|---|---|
+| B124 | TUI ran a renamed or deleted `[[check]]` / `[[sync]]` selection: the entry was skipped, and a stale `sync` reported every host ok | commit "fix(tui): refuse a stale check or sync selection (B124)" (2026-12-25) |
 | B84 | No `keyboard-interactive` login | commit "feat: keyboard-interactive login (B84)" (2026-12-25) — checked against a Debian PAM sshd in CLI and TUI: password, key then password, visible one-time code |
 | B117 | Stale transport reference and popup text, hidden error causes, literal `~` state directory, unchecked host names, unlabelled UTC times | `5c7b6d2`..`f084f6f` — checked against local sshd and in the TUI |
 | B122 | TUI check with no matching entry showed "0 hosts" and no reason | `4c4dea7` — checked in the TUI |

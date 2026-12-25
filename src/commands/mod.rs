@@ -247,7 +247,7 @@ impl Context {
 }
 
 /// Error naming every requested name absent from `available` (B36).
-fn ensure_names_exist(kind: &str, available: &[&str], names: &[String]) -> Result<()> {
+pub(crate) fn ensure_names_exist(kind: &str, available: &[&str], names: &[String]) -> Result<()> {
     let unknown: Vec<&str> = names
         .iter()
         .map(String::as_str)

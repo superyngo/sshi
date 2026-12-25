@@ -3933,6 +3933,39 @@ mod navbar_focus_tests {
             .unwrap();
     }
 
+    /// B124: a picked entry that no longer exists is refused before anything
+    /// runs, as the CLI does.
+    #[test]
+    fn stale_entry_names_are_refused() {
+        let mut app = minimal_app();
+        app.config = Arc::new(
+            toml::from_str(
+                "[[check]]\nname = \"default\"\nenabled = [\"online\"]\n\
+                 [[sync]]\nname = \"dots\"\npaths = [\"~/a\"]\n",
+            )
+            .unwrap(),
+        );
+        for (operation, kind) in [
+            (OperationKind::Check, "check"),
+            (OperationKind::Sync, "sync"),
+        ] {
+            for dry_run in [false, true] {
+                app.operate.operation = operation;
+                app.operate.dry_run = dry_run;
+                app.operate.check_name.value = "default, gone".into();
+                app.operate.sync_name.value = "dots, gone".into();
+                app.error = None;
+                app.request_execute();
+                let error = app.error.clone().unwrap_or_default();
+                assert!(
+                    error.contains(&format!("no [[{kind}]] entry named 'gone'")),
+                    "{kind} dry_run={dry_run}: {error}"
+                );
+                assert!(app.run_confirm.is_none() && app.completed_view.is_none());
+            }
+        }
+    }
+
     /// B90: a file changed outside the TUI is not overwritten; `R` takes it,
     /// and a typo found on reload keeps saves refused.
     #[test]

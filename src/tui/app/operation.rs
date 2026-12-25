@@ -11,6 +11,10 @@ impl App {
     /// Run, but ask first when a mutating operation would hit every host for
     /// real (target All, dry-run off) — K4.
     pub(super) fn request_execute(&mut self) -> bool {
+        if let Some(error) = self.entry_selection_error() {
+            self.error = Some(error);
+            return true;
+        }
         let broad = self.target_filter.mode == TargetFilterMode::All
             && !self.operate.dry_run
             && !matches!(self.operate.operation, OperationKind::Check);
@@ -19,6 +23,36 @@ impl App {
             return true;
         }
         self.trigger_execute()
+    }
+
+    /// Why the picked check/sync entries cannot run: one may have been renamed
+    /// or deleted since it was picked (B124).
+    fn entry_selection_error(&self) -> Option<String> {
+        let (kind, field, available): (_, _, Vec<&str>) = match self.operate.operation {
+            OperationKind::Check => (
+                "check",
+                &self.operate.check_name,
+                self.config
+                    .check
+                    .iter()
+                    .filter_map(|e| e.name.as_deref())
+                    .collect(),
+            ),
+            OperationKind::Sync => (
+                "sync",
+                &self.operate.sync_name,
+                self.config
+                    .sync
+                    .iter()
+                    .filter_map(|e| e.name.as_deref())
+                    .collect(),
+            ),
+            _ => return None,
+        };
+        let names = comma_names(&field.value);
+        crate::commands::ensure_names_exist(kind, &available, &names)
+            .err()
+            .map(|e| format!("{e:#}. Press Enter on Entries to pick again."))
     }
 
     pub(super) fn trigger_execute(&mut self) -> bool {
