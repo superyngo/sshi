@@ -1,10 +1,11 @@
+<!-- repo-guides template context v5 @5.5.0 -->
 # CONTEXT
 
 Entry point for all documentation. Root-level files (`README.md`, `CHANGELOG.md`, `LICENSE`)
 stay here; everything else lives under `docs/`. CI (`.github/workflows/ci.yml`) runs fmt, clippy
 and tests with `-D warnings` for the default and `--no-default-features` builds on Linux and macOS.
 
-Guide: repo-guides 5.2.0
+Guide: repo-guides 5.5.0
 Profile: dev
 VCS: git
 
@@ -25,5 +26,6 @@ VCS: git
 1. [`docs/reference/glossary.md`](docs/reference/glossary.md) — the vocabulary every other file uses.
 2. [`docs/reference/README.md`](docs/reference/README.md) — the subsystem map.
 3. [`docs/adr/README.md`](docs/adr/README.md) — why the shape is what it is.
-4. `CHANGELOG.md` — what changed recently. Older series: [`docs/reference/changelog/`](docs/reference/changelog/README.md).
-5. [`docs/plan/BACKLOG.md`](docs/plan/BACKLOG.md) — what is still open.
+4. `CHANGELOG.md`: the three most recent `### YYYY-MM-DD` days, then
+   [`docs/plan/BACKLOG.md`](docs/plan/BACKLOG.md) above `## Done`. Older series:
+   [`docs/reference/changelog/`](docs/reference/changelog/README.md).

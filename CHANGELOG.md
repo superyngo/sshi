@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 2026-12-26
 
+- docs: update to repo-guides 5.5.0; a session start reads the latest changelog days and the open backlog only, and older Done rows are in `BACKLOG-done.md`
 - docs: the nine lessons in `docs/note/` are absorbed by the skills repo
 
 ### 2026-12-25
