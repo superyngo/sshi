@@ -1,7 +1,7 @@
-<!-- repo-guides template instructions v8 @5.5.0 -->
+<!-- repo-guides template instructions v9 @5.6.1 -->
 # AGENTS — sshi
 
-Start at [CONTEXT.md](CONTEXT.md). Guide: repo-guides 5.5.0, Profile: dev.
+Start at [CONTEXT.md](CONTEXT.md). Guide: repo-guides 5.6.1, Profile: dev.
 Follow the conduct of that profile (`repo-guides` skill, references/profiles/dev.md).
 User-level instructions win a contradiction with this file, except for `conduct.no-destroy`,
 `conduct.no-secrets`, `conduct.backup-outside-git`, `ops.remote-gate`,
@@ -24,6 +24,7 @@ User-level instructions win a contradiction with this file, except for `conduct.
 
 ## This repo
 
+- Host or cross-repo facts this repo lacks: `~/.config/repo-guides/index.md`, if it exists (`docs.host-index`).
 - Keep the architecture invariants in [docs/reference/tui.md §Invariants](docs/reference/tui.md#invariants): no terminal printing while the TUI runs, and `commands::*_core` never calls `output::printer`.
 - Every change merges into `main` only after the checks in [development.md §Merge gate](docs/reference/development.md#merge-gate) pass with no warnings; to revert a regression, revert the merge commit on `main`.
 - Build, test, lint and format commands and the code style conventions: [docs/reference/development.md](docs/reference/development.md).
