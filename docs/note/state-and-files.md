@@ -6,7 +6,7 @@ Two tests saved the developer's real `config.toml`, adding a host and rebuilding
 real database (B85). They now use a temporary directory, and the function that resolves the default folder
 panics under `cfg!(test)`, so a new test of this kind fails instead of writing.
 
-- Sent (2026-12-25) → wens-dev-principles: new `debug` rule, tests are isolated from real user files by the path resolver
+- Absorbed (2026-12-26): wens-dev-principles 2.6.0 `debug.tests-off-real-files`
 
 ### 2. A copy keeps the source's modification time and the target's attributes
 
@@ -15,7 +15,7 @@ Copies were stamped with the upload time, so a later `newest` sync overwrote a l
 replaced (B130). `files.save-contract` covers mode and owner, not these. B86 was reproduced over SSH;
 B127 and B130 on a Windows 10 host.
 
-- Sent (2026-12-25) → wens-dev-principles: `files` rules for copy times and Windows attributes
+- Absorbed (2026-12-26): wens-dev-principles 2.6.0 `files.copy-keeps-time` and `files.save-contract`
 
 ### 3. The first open of a database must survive several processes
 
@@ -23,7 +23,7 @@ Processes started together failed with "database is locked" or "duplicate column
 rounds (B121). SQLite does not always call the busy handler when switching to WAL, so that switch is
 retried; a migration takes the write lock first and reads the schema version again inside it.
 
-- Sent (2026-12-25) → wens-dev-principles: rule for a local database shared by concurrent processes
+- Absorbed (2026-12-26): wens-dev-principles 2.6.0 `cli.shared-database`
 
 ### 4. Check where the result goes before doing the work
 
@@ -31,7 +31,7 @@ A wrong `--out` format or a missing folder was noticed only after the remote wor
 missed a path that is a folder, found afterwards (B119). Both are now refused before any work, dry runs
 included.
 
-- Sent (2026-12-25) → wens-dev-principles: `cli` rule on validating output destinations first
+- Absorbed (2026-12-26): wens-dev-principles 2.6.0 `cli.check-output-first`
 
 ## Cases
 

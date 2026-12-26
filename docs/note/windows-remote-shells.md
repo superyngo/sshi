@@ -9,7 +9,7 @@ Chinese pattern stopped matching. The fix there leaves the command alone, asks `
 output that is not valid UTF-8 by that page (B128). Tested on a zh-TW Windows 10 host (CP950); no host
 whose default shell is `cmd` was tried.
 
-- Sent (2026-12-25) → rust-crossplatform-app: platform practices gain how to read output from Windows shells
+- Absorbed (2026-12-26): rust-crossplatform-app 1.3.0 `references/windows.md`
 
 ### 2. A generated PowerShell command needs its own quoting, path and exit-code rules
 
@@ -18,7 +18,7 @@ PowerShell treats U+2018 to U+201B as `'`, so quoting only `'` let a crafted fil
 A script's exit code was reported as 1 until the command ended with `; exit $LASTEXITCODE` (B129). The
 quoting fix was run on PowerShell 7.7.1, not on Windows PowerShell 5.1.
 
-- Sent (2026-12-25) → rust-crossplatform-app: platform practices gain the traps of generating PowerShell commands
+- Absorbed (2026-12-26): rust-crossplatform-app 1.3.0 `references/windows.md`
 
 ### 3. Read another program's output only under a known locale
 
@@ -27,7 +27,7 @@ locale, and Windows folder sizes come from PowerShell objects instead of the loc
 Windows host may also lack `wmic`, so keep a second way to ask (B123). B110 was checked against a
 German-locale container and a simulated `cmd` host.
 
-- Sent (2026-12-25) → rust-crossplatform-app: platform practices gain parsing other programs' output
+- Absorbed (2026-12-26): rust-crossplatform-app 1.3.0 `references/windows.md`
 
 ## Cases
 
