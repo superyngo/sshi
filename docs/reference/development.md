@@ -41,7 +41,7 @@ signals and the pool's own upload steps need an SSH server and have no automated
 Every change merges into `main` only after `cargo test`, `cargo test --no-default-features`,
 `cargo clippy --all-targets`, `cargo clippy --all-targets --no-default-features`, and
 `cargo fmt --check` all pass with no warnings (CI, `.github/workflows/ci.yml`, enforces this with
-`RUSTFLAGS=-D warnings` on ubuntu, macos and windows). To revert a regression, revert the merge commit on
+`RUSTFLAGS=-D warnings` on ubuntu and windows; macos is paused while GitHub has no free runners). To revert a regression, revert the merge commit on
 `main` — the branch history is the rollback.
 
 CI also runs `cargo audit`, which fails on any known vulnerability in `Cargo.lock`, so a newly
