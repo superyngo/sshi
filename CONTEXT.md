@@ -1,11 +1,11 @@
-<!-- repo-guides template context v5 @5.7.1 -->
+<!-- repo-guides template context v5 @5.11.0 -->
 # CONTEXT
 
 Entry point for all documentation. Root-level files (`README.md`, `CHANGELOG.md`, `LICENSE`)
 stay here; everything else lives under `docs/`. CI (`.github/workflows/ci.yml`) runs fmt, clippy
 and tests with `-D warnings` for the default and `--no-default-features` builds on Linux and Windows (macOS paused 2026-12-27: no free GitHub runners).
 
-Guide: repo-guides 5.7.1
+Guide: repo-guides 5.11.0
 Profile: dev
 VCS: git
 
