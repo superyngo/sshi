@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 2026-12-30
 
+- docs: fix the README install commands: the Windows script is `gpinstaller.ps1`, and sshi is not on crates.io, so Cargo installs from the Git repo
 - docs: update to repo-guides 5.13.0 (instructions v10: the pins name the pace the owner may set, `conduct.pace`; no new MUST; new SHOULD `docs.working-preferences`, `conduct.pace`)
 
 ### 2026-12-29
